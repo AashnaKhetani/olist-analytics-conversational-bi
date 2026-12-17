@@ -1,39 +1,112 @@
 # Gold Layer Data Dictionary
 
-## Summary of Mart Tables
-
-| Table | Type | Grain (Primary Key) | Approx. Rows | Primary Analytical Use Cases |
-| :--- | :--- | :--- | :---: | :--- |
-| **`fct_orders`** | Fact | 1 row per `order_id` | 99,441 | Order volume, checkout conversion, delivery SLAs, payment splits, review scores |
-| **`fct_order_items`** | Fact | 1 row per `(order_id, order_item_id)` | 112,650 | Category & seller revenue, freight ratios, inter-state shipping distance |
-| **`dim_customers`** | Dimension | 1 row per `customer_id` | 99,441 | Geographic customer distribution, repeat-buyer cohorts, shopper LTV |
-| **`dim_products`** | Dimension | 1 row per `product_id` | 32,951 | English/Portuguese category slicing, package weight & volume logistics |
-| **`dim_sellers`** | Dimension | 1 row per `seller_id` | 3,095 | Merchant geographic distribution and regional fulfillment capacity |
+Authoritative business reference for the five Gold mart tables materialized in DuckDB (`olist_ecommerce_data.duckdb`) and exported to `exports/csv/` (Tableau Public) and `exports/parquet/` (standalone analytics / ML).
 
 ---
 
-## Key Derived Metrics & Business Definitions
+## 1. Summary of Gold Mart Tables
+
+| Table | Type | Grain (Primary Key) | Approx. Rows | Primary Analytical Use Cases |
+| :--- | :--- | :--- | :---: | :--- |
+| **`fct_orders`** | Fact | 1 row per `order_id` | ~99,441 | Order volume, realized vs. gross GMV, delivery SLAs, payment splits/installments, customer reviews |
+| **`fct_order_items`** | Fact | 1 row per line item (`order_item_key` on `order_id` + `order_item_id`) | ~112,650 | Product/category & seller revenue, units sold, shipping fees, Haversine distance, seller dispatch SLA |
+| **`dim_customers`** | Dimension | 1 row per unique person (`customer_unique_id`) | ~96,096 | Customer geography, acquisition cohorts, repeat-buyer flags, realized LTV, spend tiers |
+| **`dim_products`** | Pure Dimension | 1 row per `product_id` | ~32,951 | Translated English/Portuguese categories, executive macro-categories, weight tiers, package dimensions |
+| **`dim_sellers`** | Pure Dimension | 1 row per `seller_id` | ~3,095 | Merchant geographic distribution, macro-region coverage, spatial map coordinates |
+
+---
+
+## 2. BI & LLM Query Routing Rules (Guardrails)
+
+* **Multi-Fact Separation:** Query `fct_orders` for order counts, payment splits/installments, delivery SLAs, and reviews; query `fct_order_items` for product, category, or seller revenue, units sold, shipping distance, and seller dispatch SLA. Never flat-join `fct_orders` directly to `fct_order_items` in SQL (prevents order-level duplication on multi-item orders). In Tableau, connect them via **Logical Relationships ("Noodles")** on `order_id`.
+* **Realized vs. Gross Revenue:** Filter `is_delivered_order = true` (`order_status = 'delivered'`) for realized sales revenue. Include all statuses only for gross ordered demand, cancellation rates, or checkout behavior analysis.
+* **No Fan-Out on Customer LTV:** When joining `fct_orders` or `fct_order_items` to `dim_customers` on `customer_unique_id`, use `dim_customers` columns for **filtering and `GROUP BY` slicing only**—never `SUM()` `dim_customers.lifetime_*` columns across a fact join.
+* **Pure Catalog & Merchant Dimensions:** `dim_products` and `dim_sellers` intentionally hold **no pre-aggregated sales or revenue totals**. All product and seller revenue metrics calculate dynamically from `fct_order_items` so date filters stay accurate.
+* **Counting Orders vs. Units on `fct_order_items`:** Use `COUNT(order_item_key)` for units/line items sold and `COUNT(DISTINCT order_id)` for order counts—never `COUNT(*)` for orders.
+* **Dynamic Weighted Ratios:** Shipping-to-price ratio is intentionally omitted as a row-level column to prevent unweighted "average of ratios" errors. Always compute it dynamically as `SUM(item_shipping_fee) / NULLIF(SUM(item_price), 0)`.
+* **Timezones:** All raw timestamps are stored in UTC (`*_at_utc`). Daily/monthly BI reporting and delivery SLA day counts convert UTC timestamps to **`America/Sao_Paulo`** local dates (`order_purchased_date_brazil_time`) before comparing against `order_estimated_delivery_date_brazil_time`.
+
+---
+
+## 3. Key Derived Metrics & Business Definitions
 
 ### `fct_orders`
-* **`actual_delivery_days`:** `date_diff('day', order_purchased_at, order_delivered_customer_at)` — total calendar days from purchase to customer receipt.
-* **`estimated_delivery_days`:** `date_diff('day', order_purchased_at, order_estimated_delivery_at)` — promised delivery window at checkout.
-* **`delivery_delay_days`:** `date_diff('day', order_estimated_delivery_at, order_delivered_customer_at)` — positive values indicate late deliveries; negative values indicate early arrivals.
-* **`is_delivered_late`:** Boolean flag (`true` when `order_delivered_customer_at > order_estimated_delivery_at`; `null` for undelivered orders).
-* **`total_order_value`:** Sum of `item_price + freight_value` across all line items in the order.
-* **`payment_vs_order_diff`:** `round(total_payment_value - total_order_value, 2)` — reconciliation audit column flagging rounding or voucher differences between payments collected and cart value.
-* **`max_installments`:** Longest monthly installment term (*parcelas*) selected across payment sequences on the order.
+* **Keys & Guardrails:**
+  * `order_id`: Primary key (1 row per order).
+  * `customer_unique_id`: Foreign key (`N:1`) to `dim_customers`, resolved from raw `checkout_customer_id`.
+  * `is_delivered_order`: Boolean guardrail (`order_status = 'delivered'`).
+* **Timezone-Aligned Delivery SLAs (all dates converted to `America/Sao_Paulo`):**
+  * `order_purchased_date_brazil_time`: Local Brazil `DATE` of purchase; preferred axis for BI trend charts.
+  * `actual_delivery_days`: Calendar days between local purchase date and local delivery date (`NULL` if undelivered).
+  * `estimated_delivery_days`: Promised transit window in calendar days between local purchase date and `order_estimated_delivery_date_brazil_time`.
+  * `delivery_delay_days`: `date_diff('day', order_estimated_delivery_date_brazil_time, local_delivery_date)` — positive values indicate late deliveries; `0` = on time; negative = early (`NULL` if undelivered).
+  * `is_delivered_late`: Boolean (`true` when local Brazil delivery date > `order_estimated_delivery_date_brazil_time`; `NULL` if undelivered).
+* **Cart Totals & Financial Reconciliation (BRL):**
+  * `order_total_charge`: `total_item_price + total_item_shipping_fee` across all items in the order (`0` for itemless canceled/unavailable orders).
+  * `order_total_payment_amount` / `credit_card_payment_amount`: Settled payment totals rolled up from `int_order_payments_aggregated`.
+  * `payment_vs_order_charge_diff`: `round(order_total_payment_amount - order_total_charge, 2)` — reconciliation variance flagging itemless canceled orders, vouchers, or rounding differences.
+  * `max_installment_count`, `requires_capital_float` (`> 1` installment), `installment_bracket`, & `installment_bracket_sort_order`: Credit-card installment (*parcelas*) behavior and working-capital float signals.
+  * `is_split_payment`, `primary_payment_type`, & `payment_types_used`: Payment method mix (`credit_card`, `boleto`, `voucher`, `debit_card`, or `unknown`).
+* **Deduplicated Customer Reviews:**
+  * `has_review`, `latest_review_score` (`1`–`5`), `review_comment_title`, `review_comment_message`, `review_answered_at_utc`, `has_multiple_reviews`, & `review_score_trend`: Latest survey per order after deduplicating multi-review orders.
 
 ### `fct_order_items`
-* **`total_line_value`:** `item_price + freight_value` for the individual line item.
-* **`freight_to_price_ratio`:** `round(freight_value / nullif(item_price, 0), 4)` — measures shipping cost burden relative to item price.
-* **`is_same_state`:** Boolean flag (`seller_state = customer_state`) distinguishing intra-state vs. cross-state shipments.
-* **`seller_to_customer_distance_km`:** Great-circle Haversine distance (in kilometers) between the seller's and customer's zip code centroids.
+* **Keys & Pushed-Down Context:**
+  * `order_item_key`: Single-column MD5 surrogate primary key on `order_id || '-' || order_item_id`.
+  * Foreign keys (`N:1`): `order_id` (`fct_orders`), `product_id` (`dim_products`), `seller_id` (`dim_sellers`), and `customer_unique_id` (`dim_customers`).
+  * `is_delivered_order`, `order_purchased_date_brazil_time`, & `is_order_delivered_late`: Pushed down from order header so BI can slice realized revenue and late-delivery rates by category, weight tier, or seller.
+* **Additive Line-Item Financials (BRL):**
+  * `item_price`: Catalog price of the line item (excluding shipping); primary measure for product and seller GMV.
+  * `item_shipping_fee`: Shipping fee allocated to the line item.
+  * `total_item_charge`: `item_price + item_shipping_fee`.
+* **Point-in-Time Logistics:**
+  * `is_seller_customer_same_state`: Boolean (`seller_state = customer_state` at checkout).
+  * `is_seller_customer_same_region`: Boolean comparing seller and customer Brazilian macro-regions at checkout.
+  * `seller_to_customer_distance_km`: Great-circle Haversine distance (km) between seller and customer zip-code centroids (`NULL` if either zip prefix is missing from geolocation).
+* **Seller Dispatch SLA (Carrier Handoff):**
+  * `seller_ship_to_carrier_deadline_at_utc` vs. `order_shipped_to_carrier_at_utc`: Contracted merchant dispatch deadline vs. actual carrier handoff (UTC).
+  * `is_seller_shipped_on_time`: Boolean (`order_shipped_to_carrier_at_utc <= seller_ship_to_carrier_deadline_at_utc`; `NULL` if unshipped).
+  * `seller_dispatch_delay_days`: `round(date_diff('hour', seller_ship_to_carrier_deadline_at_utc, order_shipped_to_carrier_at_utc) / 24.0, 2)` — positive = missed deadline (late); negative = shipped early (`NULL` if unshipped).
 
 ### `dim_customers`
-* **`customer_id` vs. `customer_unique_id`:** `customer_id` is the foreign key used by `fct_orders` and `fct_order_items` (1 per order); `customer_unique_id` groups repeat orders to the same individual shopper.
-* **`is_repeat_customer`:** `true` when `total_orders > 1` for that `customer_unique_id`.
-* **`lifetime_total_spend`:** Cumulative `total_order_value` across all orders placed by the `customer_unique_id`.
+* **Identity & Integrity:**
+  * Unifies repeat checkouts to 1 row per `customer_unique_id` (raw `checkout_customer_id` is not exposed). Retains all placed customers—including canceled-only buyers—to preserve 100% referential integrity with fact tables.
+* **Geography:**
+  * `customer_zip_code`, `customer_city`, `customer_state`, `customer_region_name`, `customer_latitude`, `customer_longitude`, & `has_geolocation_coordinates`: Reflects the address from the customer's most recent placed order.
+* **Realized LTV & Repeat Metrics (Delivered Orders Only, BRL):**
+  * `lifetime_delivered_order_count`, `lifetime_item_count`, `lifetime_item_spend`, `lifetime_shipping_spend`, `lifetime_total_spend`, & `average_order_spend` (`lifetime_total_spend / NULLIF(lifetime_delivered_order_count, 0)`).
+  * `is_repeat_customer`: `true` when `lifetime_delivered_order_count > 1`.
+  * `customer_spend_tier` & `customer_spend_tier_sort_order`: `1` = `No Delivered Spend` (0 delivered orders), `2` = `Low Spend (<150 BRL)`, `3` = `Mid Spend (150-499 BRL)`, `4` = `High Spend (500+ BRL)`.
+* **Lifecycle & Experience Metrics (All Placed Orders):**
+  * `lifetime_order_count`, `acquisition_cohort_month` (month of `first_order_at_utc`), `first_order_at_utc`, `latest_order_at_utc`, `first_to_last_order_days`, `has_used_installments` (ever used `> 1` installment), & `average_review_score` (`1.00`–`5.00`, capturing detractors even on non-delivered orders).
 
 ### `dim_products`
-* **`product_category_name_en`:** English category name mapped from `product_category_name_translation.csv`, falling back to the Portuguese name or `'uncategorized'` when null.
-* **`product_volume_cm3`:** `product_length_cm * product_height_cm * product_width_cm`.
+* **Category Translation & Executive Rollups:**
+  * `product_category_name_portuguese`: Lowercased raw category (`'uncategorized'` when NULL) preserved for ops debugging.
+  * `product_category_name_english`: Title Case English label mapped from `product_category_name_translation.csv`. Displays `'Uncategorized'` when raw category is NULL, and `'Untranslated'` when a Portuguese label is missing from the translation seed.
+  * `is_category_translated`: Boolean audit flag (`true` when matched in the translation seed).
+  * `product_macro_category`: Consolidates 70+ granular categories into 11 executive departments (`Home & Living`, `Electronics & Tech`, `Health & Beauty`, `Fashion & Accessories`, `Sports, Books & Leisure`, `Auto, Tools & Industry`, `Baby, Toys & Pets`, `Food & Drink`, `Uncategorized`, `Untranslated`, `Other`).
+* **Weight Tiers & Physical Package Specs:**
+  * `product_weight_tier` & `product_weight_tier_sort_order`: `1` = `Lightweight (<500g)`, `2` = `Standard (500g-2kg)`, `3` = `Heavy (2-10kg)`, `4` = `Bulky (10kg+)`, `99` = `Unknown` (when `product_weight_grams` is `NULL` or `<= 0`).
+  * `product_weight_grams`, `product_length_centimeters`, `product_height_centimeters`, `product_width_centimeters`, & `product_volume_cubic_centimeters` (`length * height * width`).
+  * Listing metadata: `product_name_character_count`, `product_description_character_count`, & `product_photo_count`.
+
+### `dim_sellers`
+* **Merchant Geography (Symmetric with `dim_customers`):**
+  * `seller_id`: Primary key (1 row per marketplace merchant).
+  * `seller_zip_code`, `seller_city`, `seller_state`, `seller_region_name`, `seller_latitude`, `seller_longitude`, & `has_geolocation_coordinates` (`true` when zip prefix matched centroid coordinates in `int_geolocation_deduped`).
+
+---
+
+## 4. Reference: Brazilian Macro-Region Mapping (IBGE)
+
+Both `customer_region_name` (`dim_customers`) and `seller_region_name` (`dim_sellers`) map Brazil's 27 federative units (26 states + Federal District) into 5 standard IBGE macro-regions directly from the 2-letter state code (`*_state`), ensuring 0% NULL regions even for unmapped zip codes:
+
+| Macro-Region | 2-Letter State Codes (UF) |
+| :--- | :--- |
+| **Southeast** | `SP`, `RJ`, `MG`, `ES` |
+| **South** | `PR`, `RS`, `SC` |
+| **Center-West** | `DF`, `GO`, `MT`, `MS` |
+| **Northeast** | `AL`, `BA`, `CE`, `MA`, `PB`, `PE`, `PI`, `RN`, `SE` |
+| **North** | `AC`, `AM`, `AP`, `PA`, `RO`, `RR`, `TO` |
+| **Unknown** | Any unrecognized or missing state code |

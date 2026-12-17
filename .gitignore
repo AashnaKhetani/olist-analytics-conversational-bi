@@ -8,6 +8,7 @@ target/
 *.duckdb
 *.duckdb.wal
 raw_data/
+exports/
 
 # Python, environment & OS files
 .env

@@ -39,26 +39,28 @@ enriched as (
         oi.order_item_id,
         oi.product_id,
         oi.seller_id,
-        o.customer_id,
+        o.checkout_customer_id,
         c.customer_unique_id,
 
-        -- Order header context (pushed down so fct_order_items doesn't need to join fct_orders)
+        -- Order header & carrier-handoff context
         o.order_status,
-        o.order_purchased_at,
-        o.order_delivered_customer_at,
-        o.order_estimated_delivery_at,
+        o.order_purchased_at_utc,
+        oi.seller_ship_to_carrier_deadline_at_utc,
+        o.order_shipped_to_carrier_at_utc,
+        o.order_delivered_to_customer_at_utc,
+        o.order_estimated_delivery_date_brazil_time,
 
         -- Line-item financials
         oi.item_price,
-        oi.freight_value,
-        oi.item_price + oi.freight_value as total_line_value,
+        oi.item_shipping_fee,
+        oi.item_price + oi.item_shipping_fee as total_item_charge,
 
         -- Logistics & geographic comparison
         s.seller_city,
         s.seller_state,
         c.customer_city,
         c.customer_state,
-        s.seller_state = c.customer_state as is_same_state,
+        s.seller_state = c.customer_state as is_seller_customer_same_state,
 
         -- Haversine great-circle distance (km) between seller and customer zip centroids
         -- Returns NULL cleanly if either zip prefix is missing from the geolocation table
@@ -67,10 +69,10 @@ enriched as (
                 least(
                     1.0,
                     sqrt(
-                        power(sin(radians(cust_geo.center_lat - seller_geo.center_lat) / 2), 2)
-                        + cos(radians(seller_geo.center_lat))
-                        * cos(radians(cust_geo.center_lat))
-                        * power(sin(radians(cust_geo.center_lng - seller_geo.center_lng) / 2), 2)
+                        power(sin(radians(cust_geo.center_latitude - seller_geo.center_latitude) / 2), 2)
+                        + cos(radians(seller_geo.center_latitude))
+                        * cos(radians(cust_geo.center_latitude))
+                        * power(sin(radians(cust_geo.center_longitude - seller_geo.center_longitude) / 2), 2)
                     )
                 )
             ),
@@ -80,13 +82,13 @@ enriched as (
     inner join orders as o
         on oi.order_id = o.order_id
     left join customers as c
-        on o.customer_id = c.customer_id
+        on o.checkout_customer_id = c.checkout_customer_id
     left join sellers as s
         on oi.seller_id = s.seller_id
     left join geolocation as seller_geo
-        on s.seller_zip_code_prefix = seller_geo.geolocation_zip_code_prefix
+        on s.seller_zip_code = seller_geo.zip_code
     left join geolocation as cust_geo
-        on c.customer_zip_code_prefix = cust_geo.geolocation_zip_code_prefix
+        on c.customer_zip_code = cust_geo.zip_code
 )
 
 select * from enriched

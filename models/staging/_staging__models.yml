@@ -1,45 +1,317 @@
 version: 2
 
 models:
+  # ===========================================================================
+  # 1. stg_customers
+  # ===========================================================================
   - name: stg_customers
-    description: "1:1 cleaned customer records with standardized zip prefixes, cities, and states."
+    description: >
+      Cleaned customer geographic and shipping snapshot recorded at the exact
+      time of each checkout (source: raw.olist_customers_dataset).
+      Grain: 1 row per checkout event (checkout_customer_id).
+      IMPORTANT: checkout_customer_id is a per-order transactional token, not a
+      master user account. All person-level analytics (LTV, repeat rate, cohort
+      retention) must aggregate on customer_unique_id.
+    config:
+      meta:
+        layer: staging
+        exposed_to_bi: false
+        exposed_to_llm: false
     columns:
-      - name: customer_id
-        description: "Primary key (per-order customer identifier)."
+      - name: checkout_customer_id
+        description: >
+          Primary key. Transactional customer token (raw customer_id) generated
+          per order to freeze the checkout shipping address. 1:1 with stg_orders.order_id.
         data_tests:
           - unique
           - not_null
       - name: customer_unique_id
-        description: "Natural identifier linking repeat purchases to the same individual."
+        description: >
+          Persistent person-level customer identifier. Not unique in this table
+          because repeat buyers generate a new checkout_customer_id on each order.
+        data_tests:
+          - not_null
+      - name: customer_zip_code
+        description: >
+          5-digit Brazilian zip code prefix (CEP prefix), trimmed and cleaned as text.
+          Maps to int_geolocation_deduped.zip_code for latitude/longitude enrichment.
+        data_tests:
+          - not_null
+      - name: customer_city
+        description: Lowercased and trimmed customer city name at checkout.
+        data_tests:
+          - not_null
+      - name: customer_state
+        description: Uppercased 2-letter Brazilian state abbreviation (UF) at checkout.
         data_tests:
           - not_null
 
+  # ===========================================================================
+  # 2. stg_geolocation
+  # ===========================================================================
   - name: stg_geolocation
-    description: "Cleaned raw GPS coordinate pings by Brazilian zip code prefix (many rows per zip)."
+    description: >
+      Cleaned raw geographic coordinate points for Brazilian zip code prefixes
+      (source: raw.olist_geolocation_dataset).
+      Grain: 1 row per recorded lat/long coordinate point (no native primary key;
+      zip_code repeats across multiple points). Must be deduplicated in
+      int_geolocation_deduped before joining to customers or sellers to prevent fan-out.
+    config:
+      meta:
+        layer: staging
+        exposed_to_bi: false
+        exposed_to_llm: false
     columns:
-      - name: geolocation_zip_code_prefix
-        description: "5-digit Brazilian postal prefix."
+      - name: zip_code
+        description: >
+          5-digit Brazilian zip code prefix (CEP prefix), cleaned as text.
+          Not unique in staging.
         data_tests:
           - not_null
+      - name: latitude
+        description: Geographic latitude coordinate cast to DOUBLE.
+        data_tests:
+          - not_null
+      - name: longitude
+        description: Geographic longitude coordinate cast to DOUBLE.
+        data_tests:
+          - not_null
+      - name: city
+        description: Lowercased and trimmed city name associated with the coordinate point.
+      - name: state_code
+        description: Uppercased 2-letter Brazilian state abbreviation (UF).
 
-  - name: stg_orders
-    description: "1:1 cleaned order headers with all timestamps standardized to UTC."
+  # ===========================================================================
+  # 3. stg_order_items
+  # ===========================================================================
+  - name: stg_order_items
+    description: >
+      Cleaned line-item details for each order including product, seller, unit
+      pricing, shipping fees, and seller dispatch deadlines
+      (source: raw.olist_order_items_dataset).
+      Grain: 1 row per physical item sold in an order (composite key: order_id + order_item_id).
+    config:
+      meta:
+        layer: staging
+        exposed_to_bi: false
+        exposed_to_llm: false
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - order_id
+              - order_item_id
     columns:
       - name: order_id
-        description: "Primary key for orders."
-        data_tests:
-          - unique
-          - not_null
-      - name: customer_id
-        description: "Foreign key to stg_customers."
+        description: Foreign key to stg_orders.order_id. Part 1 of composite primary key.
         data_tests:
           - not_null
           - relationships:
               arguments:
+                to: ref('stg_orders')
+                field: order_id
+      - name: order_item_id
+        description: >
+          Sequential integer line number per order (1, 2, 3...) representing physical
+          item position in the cart. Part 2 of composite primary key.
+        data_tests:
+          - not_null
+      - name: product_id
+        description: Foreign key to stg_products.product_id.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_products')
+                field: product_id
+      - name: seller_id
+        description: Foreign key to stg_sellers.seller_id.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_sellers')
+                field: seller_id
+      - name: item_price
+        description: Catalog item price in BRL (DECIMAL(10, 2)), excluding shipping fee.
+        data_tests:
+          - not_null
+      - name: item_shipping_fee
+        description: >
+          Line-item shipping fee (raw freight_value) in BRL (DECIMAL(10, 2)).
+          For multi-item orders, shipping is split across individual items.
+        data_tests:
+          - not_null
+      - name: seller_ship_to_carrier_deadline_at_utc
+        description: >
+          Deadline by which the seller must hand the item to the logistics carrier.
+          Interpreted from America/Sao_Paulo local time and standardized to UTC (TIMESTAMPTZ).
+        data_tests:
+          - not_null
+
+  # ===========================================================================
+  # 4. stg_order_payments
+  # ===========================================================================
+  - name: stg_order_payments
+    description: >
+      Cleaned payment transactions, installment counts, and payment methods per
+      order (source: raw.olist_order_payments_dataset).
+      Grain: 1 row per payment transaction applied to an order
+      (composite key: order_id + payment_type_sequence).
+      Must be aggregated to order_id in int_order_payments_aggregated before
+      joining to order-grain tables to avoid multi-payment fan-out.
+    config:
+      meta:
+        layer: staging
+        exposed_to_bi: false
+        exposed_to_llm: false
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - order_id
+              - payment_type_sequence
+    columns:
+      - name: order_id
+        description: Foreign key to stg_orders.order_id. Part 1 of composite primary key.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_orders')
+                field: order_id
+      - name: payment_type_sequence
+        description: >
+          Sequential integer (1, 2, 3...) ordering multiple payment transactions
+          within a single split-payment checkout (raw payment_sequential).
+          Part 2 of composite primary key.
+        data_tests:
+          - not_null
+      - name: payment_type
+        description: >
+          Lowercased payment method used for the transaction (e.g., credit_card,
+          boleto, voucher, debit_card, or raw not_defined). Raw 'not_defined' values 
+          (3 rows) are standardized to NULL by clean_string() to preserve source fidelity.
+        data_tests:
+          - not_null:
+              config:
+                severity: warn
+          - accepted_values:
+              arguments:
+                values:
+                  - credit_card
+                  - boleto
+                  - voucher
+                  - debit_card
+      - name: payment_installments
+        description: Number of monthly payment installments chosen for this transaction (INTEGER).
+        data_tests:
+          - not_null
+      - name: payment_amount
+        description: Settled monetary amount paid by this transaction in BRL (DECIMAL(10, 2)).
+        data_tests:
+          - not_null
+
+  # ===========================================================================
+  # 5. stg_order_reviews
+  # ===========================================================================
+  - name: stg_order_reviews
+    description: >
+      Cleaned customer satisfaction survey scores and free-text review comments
+      (source: raw.olist_order_reviews_dataset).
+      Grain: 1 row per review submitted per order (composite key: review_id + order_id).
+      Note: An order can have multiple reviews over time, and a single review_id
+      can span multiple orders. Deduplicate to latest review per order in
+      int_order_reviews_deduped before joining to order-grain marts.
+    config:
+      meta:
+        layer: staging
+        exposed_to_bi: false
+        exposed_to_llm: false
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - review_id
+              - order_id
+    columns:
+      - name: review_id
+        description: Survey identifier. Not unique alone; Part 1 of composite primary key.
+        data_tests:
+          - not_null
+      - name: order_id
+        description: >
+          Foreign key to stg_orders.order_id. Not unique alone; Part 2 of
+          composite primary key.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_orders')
+                field: order_id
+      - name: review_score
+        description: Customer satisfaction rating on an integer scale from 1 (lowest) to 5 (highest).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3, 4, 5]
+                quote: false
+      - name: review_comment_title
+        description: >
+          Optional review headline in original Portuguese (trimmed; empty strings
+          converted to NULL while preserving casing and accents for NLP/sentiment).
+      - name: review_comment_message
+        description: >
+          Optional free-text review body in original Portuguese (trimmed; empty
+          strings converted to NULL while preserving casing and accents for NLP/sentiment).
+      - name: review_created_at_utc
+        description: >
+          Timestamp when the satisfaction survey was sent to the customer.
+          Interpreted from America/Sao_Paulo local time and stored in UTC (TIMESTAMPTZ).
+        data_tests:
+          - not_null
+      - name: review_answered_at_utc
+        description: >
+          Timestamp when the customer submitted their survey response.
+          Interpreted from America/Sao_Paulo local time and stored in UTC (TIMESTAMPTZ).
+        data_tests:
+          - not_null
+
+  # ===========================================================================
+  # 6. stg_orders
+  # ===========================================================================
+  - name: stg_orders
+    description: >
+      Cleaned order headers, final order status, and end-to-end fulfillment
+      lifecycle timestamps (source: raw.olist_orders_dataset).
+      Grain: 1 row per unique order (order_id).
+      Note: Contains final/current order status only (not an SCD Type 2 status log).
+      Retains all statuses including canceled and unavailable orders.
+    config:
+      meta:
+        layer: staging
+        exposed_to_bi: false
+        exposed_to_llm: false
+    columns:
+      - name: order_id
+        description: Primary key uniquely identifying each checkout order.
+        data_tests:
+          - unique
+          - not_null
+      - name: checkout_customer_id
+        description: >
+          Foreign key to stg_customers.checkout_customer_id (raw customer_id).
+          Unique 1:1 per order; join to stg_customers to retrieve customer_unique_id.
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
                 to: ref('stg_customers')
-                field: customer_id
+                field: checkout_customer_id
       - name: order_status
-        description: "Normalized order fulfillment status."
+        description: Lowercased final lifecycle status of the order.
         data_tests:
           - not_null
           - accepted_values:
@@ -53,92 +325,108 @@ models:
                   - processing
                   - created
                   - approved
+      - name: order_purchased_at_utc
+        description: >
+          Timestamp when the customer placed the order. Interpreted from
+          America/Sao_Paulo local time and standardized to UTC (TIMESTAMPTZ).
+        data_tests:
+          - not_null
+      - name: order_approved_at_utc
+        description: >
+          Timestamp when payment was approved. Standardized to UTC (TIMESTAMPTZ).
+          Nullable for canceled or unapproved orders.
+      - name: order_shipped_to_carrier_at_utc
+        description: >
+          Timestamp when the seller handed the parcel to the logistics carrier
+          (raw order_delivered_carrier_date, renamed to avoid collision with customer
+          delivery). Standardized to UTC (TIMESTAMPTZ). Nullable if never shipped.
+      - name: order_delivered_to_customer_at_utc
+        description: >
+          Actual timestamp when the parcel was delivered to the customer
+          (raw order_delivered_customer_date). Standardized to UTC (TIMESTAMPTZ).
+          Nullable for undelivered or canceled orders.
+      - name: order_estimated_delivery_date_brazil_time
+        description: >
+          Promised calendar delivery date communicated at checkout (DATE).
+          Intentionally kept in local Brazil calendar date (America/Sao_Paulo)
+          rather than UTC to prevent midnight timezone date-shifting.
+        data_tests:
+          - not_null
 
-  - name: stg_order_items
-    description: "1:1 cleaned order line items (composite grain: order_id + order_item_id)."
-    columns:
-      - name: order_id
-        data_tests:
-          - not_null
-          - relationships:
-              arguments:
-                to: ref('stg_orders')
-                field: order_id
-      - name: order_item_id
-        data_tests:
-          - not_null
-      - name: product_id
-        data_tests:
-          - not_null
-          - relationships:
-              arguments:
-                to: ref('stg_products')
-                field: product_id
-      - name: seller_id
-        data_tests:
-          - not_null
-          - relationships:
-              arguments:
-                to: ref('stg_sellers')
-                field: seller_id
-
-  - name: stg_order_payments
-    description: "1:1 cleaned payment transactions per order (composite grain: order_id + payment_sequential)."
-    columns:
-      - name: order_id
-        data_tests:
-          - not_null
-          - relationships:
-              arguments:
-                to: ref('stg_orders')
-                field: order_id
-      - name: payment_sequential
-        data_tests:
-          - not_null
-      - name: payment_type
-        description: "Normalized payment method; 'not_defined' rows are standardized to NULL."
-        data_tests:
-          - accepted_values:
-              arguments:
-                values:
-                  - credit_card
-                  - boleto
-                  - voucher
-                  - debit_card
-
-  - name: stg_order_reviews
-    description: "1:1 cleaned customer satisfaction surveys with original Portuguese text preserved."
-    columns:
-      - name: review_id
-        description: "Survey identifier (not strictly unique in raw Olist when a survey spans multiple orders)."
-        data_tests:
-          - not_null
-      - name: order_id
-        data_tests:
-          - not_null
-          - relationships:
-              arguments:
-                to: ref('stg_orders')
-                field: order_id
-      - name: review_score
-        data_tests:
-          - not_null
-          - accepted_values:
-              arguments:
-                values: [1, 2, 3, 4, 5]
-
+  # ===========================================================================
+  # 7. stg_products
+  # ===========================================================================
   - name: stg_products
-    description: "1:1 cleaned product catalog."
+    description: >
+      Cleaned product catalog with Portuguese category names, listing metadata,
+      and physical package dimensions (source: raw.olist_products_dataset).
+      Grain: 1 row per unique product (product_id).
+      Note: ~610 raw products have NULL category/metadata and ~2 have NULL
+      dimensions; those nulls are preserved in staging for explicit handling downstream.
+    config:
+      meta:
+        layer: staging
+        exposed_to_bi: false
+        exposed_to_llm: false
     columns:
       - name: product_id
+        description: Primary key uniquely identifying each product in the catalog.
         data_tests:
           - unique
           - not_null
+      - name: product_category_name
+        description: >
+          Lowercased product category name in original Portuguese. Nullable in
+          raw Olist data (~610 products uncategorized).
+      - name: product_name_character_count
+        description: >
+          Character count of the product listing title (raw product_name_lenght,
+          disambiguated from physical package length). Nullable.
+      - name: product_description_character_count
+        description: >
+          Character count of the product listing description
+          (raw product_description_lenght). Nullable.
+      - name: product_photo_count
+        description: Number of published listing photos for the product (INTEGER). Nullable.
+      - name: product_weight_grams
+        description: Physical package weight in grams (INTEGER). Nullable.
+      - name: product_length_centimeters
+        description: Physical package length in centimeters (INTEGER). Nullable.
+      - name: product_height_centimeters
+        description: Physical package height in centimeters (INTEGER). Nullable.
+      - name: product_width_centimeters
+        description: Physical package width in centimeters (INTEGER). Nullable.
 
+  # ===========================================================================
+  # 8. stg_sellers
+  # ===========================================================================
   - name: stg_sellers
-    description: "1:1 cleaned merchant directory."
+    description: >
+      Cleaned merchant/seller directory with geographic base of operations
+      (source: raw.olist_sellers_dataset).
+      Grain: 1 row per unique seller (seller_id).
+    config:
+      meta:
+        layer: staging
+        exposed_to_bi: false
+        exposed_to_llm: false
     columns:
       - name: seller_id
+        description: Primary key uniquely identifying each marketplace seller.
         data_tests:
           - unique
+          - not_null
+      - name: seller_zip_code
+        description: >
+          5-digit Brazilian zip code prefix (CEP prefix) of the seller's base,
+          cleaned as text. Maps to int_geolocation_deduped.zip_code.
+        data_tests:
+          - not_null
+      - name: seller_city
+        description: Lowercased and trimmed city of the seller's base of operations.
+        data_tests:
+          - not_null
+      - name: seller_state
+        description: Uppercased 2-letter Brazilian state abbreviation (UF) of the seller.
+        data_tests:
           - not_null

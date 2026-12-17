@@ -1,73 +1,613 @@
 version: 2
 
 models:
+  # ===========================================================================
+  # 1. dim_customers
+  # ===========================================================================
   - name: dim_customers
-    description: "Customer dimension at order-customer grain enriched with coordinates and person-level LTV metrics."
+    description: >
+      Gold customer dimension unifying repeat checkouts into a single human
+      profile with latest geography, acquisition cohorts, spend tiers, payment
+      behavior, and realized lifetime value (LTV).
+      Grain: 1 row per unique person (customer_unique_id, ~96,096 rows).
+      Retains all customers—including canceled-only buyers—to preserve 100%
+      referential integrity with fct_orders and fct_order_items.
+      NOTE FOR BI & LLM: All LTV spend, item counts, repeat flags, and average
+      order spend reflect DELIVERED orders only. When joining dim_customers to
+      fct_orders or fct_order_items, use dim_customers columns ONLY for
+      filtering or GROUP BY slicing—NEVER SUM() lifetime_* columns across a
+      fact join, as that multiplies customer LTV by order or item count.
+    config:
+      meta:
+        layer: marts
+        exposed_to_bi: true
+        exposed_to_llm: true
     columns:
-      - name: customer_id
-        description: "Primary key joining N:1 from fact tables."
+      - name: customer_unique_id
+        description: >
+          Primary key uniquely identifying a human customer across repeat
+          checkouts. Join key for fct_orders and fct_order_items.
+        data_tests:
+          - unique
+          - not_null
+      - name: customer_zip_code
+        description: >
+          5-digit Brazilian zip code prefix (CEP prefix) from the customer's
+          most recent order, stored as cleaned text.
+        data_tests:
+          - not_null
+      - name: customer_city
+        description: Lowercased and trimmed city name from the customer's most recent order.
+        data_tests:
+          - not_null
+      - name: customer_state
+        description: Uppercased 2-letter Brazilian state abbreviation (UF) from the customer's most recent order.
+        data_tests:
+          - not_null
+      - name: customer_region_name
+        description: >
+          Brazilian executive macro territory derived from customer_state via
+          the map_brazil_region macro (Southeast, South, Center-West, Northeast,
+          North, or Unknown). Matches seller_region_name on dim_sellers.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - Southeast
+                  - South
+                  - Center-West
+                  - Northeast
+                  - North
+                  - Unknown
+      - name: customer_latitude
+        description: >
+          Geographic centroid latitude for customer_zip_code from
+          int_geolocation_deduped. Nullable if zip prefix is absent from raw geolocation.
+      - name: customer_longitude
+        description: >
+          Geographic centroid longitude for customer_zip_code from
+          int_geolocation_deduped. Nullable if zip prefix is absent from raw geolocation.
+      - name: has_geolocation_coordinates
+        description: >
+          Boolean flag (true/false). True when customer_zip_code matched valid
+          latitude/longitude coordinates in int_geolocation_deduped.
+        data_tests:
+          - not_null
+      - name: acquisition_cohort_month
+        description: >
+          First day of the calendar month (DATE) of the customer's first placed
+          order (truncated from first_order_at_utc).
+        data_tests:
+          - not_null
+      - name: is_repeat_customer
+        description: >
+          Boolean flag (true/false). True if the customer completed more than
+          1 DELIVERED order (lifetime_delivered_order_count > 1).
+        data_tests:
+          - not_null
+      - name: has_used_installments
+        description: >
+          Boolean flag (true/false). True if the customer ever placed an order
+          with more than 1 payment installment across all placed orders.
+        data_tests:
+          - not_null
+      - name: customer_spend_tier
+        description: >
+          Customer LTV segment based on realized delivered spend
+          (lifetime_total_spend in BRL): 'No Delivered Spend',
+          'Low Spend (<150 BRL)', 'Mid Spend (150-499 BRL)', or
+          'High Spend (500+ BRL)'.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - No Delivered Spend
+                  - Low Spend (<150 BRL)
+                  - Mid Spend (150-499 BRL)
+                  - High Spend (500+ BRL)
+      - name: customer_spend_tier_sort_order
+        description: >
+          Integer sort helper (1=No Delivered Spend through 4=High Spend) so
+          Tableau orders customer_spend_tier logically instead of alphabetically.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3, 4]
+                quote: false
+      - name: lifetime_order_count
+        description: Total distinct orders placed by the customer across ALL order statuses.
+        data_tests:
+          - not_null
+      - name: lifetime_delivered_order_count
+        description: Total distinct DELIVERED orders completed by the customer.
+        data_tests:
+          - not_null
+      - name: first_order_at_utc
+        description: UTC timestamp of the customer's earliest placed order.
+        data_tests:
+          - not_null
+      - name: latest_order_at_utc
+        description: UTC timestamp of the customer's most recent placed order.
+        data_tests:
+          - not_null
+      - name: first_to_last_order_days
+        description: >
+          Calendar days elapsed between first_order_at_utc and latest_order_at_utc.
+          Zero for single-order customers.
+        data_tests:
+          - not_null
+      - name: lifetime_item_count
+        description: Total line items purchased by the customer across DELIVERED orders only.
+        data_tests:
+          - not_null
+      - name: lifetime_item_spend
+        description: >
+          Total realized catalog spend in BRL (sum of item prices, excluding
+          shipping) across DELIVERED orders only.
+        data_tests:
+          - not_null
+      - name: lifetime_shipping_spend
+        description: Total shipping fees paid in BRL across DELIVERED orders only.
+        data_tests:
+          - not_null
+      - name: lifetime_total_spend
+        description: >
+          Total realized customer LTV in BRL (lifetime_item_spend +
+          lifetime_shipping_spend) across DELIVERED orders only.
+        data_tests:
+          - not_null
+      - name: average_order_spend
+        description: >
+          Mean realized order value in BRL (lifetime_total_spend /
+          lifetime_delivered_order_count). NULL for customers with 0 delivered orders.
+      - name: average_review_score
+        description: >
+          Mean review rating (1.00–5.00) across all reviewed orders placed by
+          the customer (including non-delivered detractor scores). NULL if the
+          customer never submitted a review.
+
+  # ===========================================================================
+  # 2. dim_products
+  # ===========================================================================
+  - name: dim_products
+    description: >
+      Pure Gold product catalog dimension containing translated English
+      categories, executive macro-categories, parcel weight tiers, listing
+      metadata, and physical package dimensions.
+      Grain: 1 row per unique product_id (~32,951 rows).
+      NOTE FOR BI & LLM: Contains catalog attributes only (NO sales or revenue
+      totals). Join to fct_order_items on product_id for all product revenue,
+      units sold, and shipping fee metrics.
+    config:
+      meta:
+        layer: marts
+        exposed_to_bi: true
+        exposed_to_llm: true
+    columns:
+      - name: product_id
+        description: Primary key uniquely identifying each product in the catalog.
+        data_tests:
+          - unique
+          - not_null
+      - name: product_category_name_portuguese
+        description: >
+          Original lowercased Portuguese category name (defaults NULL raw
+          values to 'uncategorized'). Useful for auditing untranslated items.
+        data_tests:
+          - not_null
+      - name: product_category_name_english
+        description: >
+          Title Case English category label for Tableau and RAG (e.g., 'Bed Bath Table').
+          Displays 'Uncategorized' when raw category is NULL, and 'Untranslated'
+          when a Portuguese category is missing from the translation seed.
+        data_tests:
+          - not_null
+      - name: is_category_translated
+        description: >
+          Boolean flag (true/false). True when the product matched an English
+          translation in product_category_name_translation; false if uncategorized
+          or missing a seed mapping.
+        data_tests:
+          - not_null
+      - name: product_macro_category
+        description: >
+          Executive department grouping consolidating 70+ granular categories
+          into high-level segments for Tableau charts and LLM rollups.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - Home & Living
+                  - Electronics & Tech
+                  - Health & Beauty
+                  - Fashion & Accessories
+                  - Sports, Books & Leisure
+                  - Auto, Tools & Industry
+                  - Baby, Toys & Pets
+                  - Food & Drink
+                  - Uncategorized
+                  - Untranslated
+                  - Other
+      - name: product_weight_tier
+        description: >
+          Parcel weight bucket based on product_weight_grams:
+          'Lightweight (<500g)', 'Standard (500g-2kg)', 'Heavy (2-10kg)',
+          'Bulky (10kg+)', or 'Unknown' when weight is NULL or <= 0.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - Lightweight (<500g)
+                  - Standard (500g-2kg)
+                  - Heavy (2-10kg)
+                  - Bulky (10kg+)
+                  - Unknown
+      - name: product_weight_tier_sort_order
+        description: >
+          Integer sort helper (1=Lightweight through 4=Bulky, 99=Unknown) so
+          Tableau orders product_weight_tier logically instead of alphabetically.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3, 4, 99]
+                quote: false
+      - name: product_name_character_count
+        description: Character count of the product listing title. Nullable.
+      - name: product_description_character_count
+        description: Character count of the product listing description. Nullable.
+      - name: product_photo_count
+        description: Number of published listing photos for the product. Nullable.
+      - name: product_weight_grams
+        description: Physical package weight in grams. Nullable (~2 raw products).
+      - name: product_length_centimeters
+        description: Physical package length in centimeters. Nullable.
+      - name: product_height_centimeters
+        description: Physical package height in centimeters. Nullable.
+      - name: product_width_centimeters
+        description: Physical package width in centimeters. Nullable.
+      - name: product_volume_cubic_centimeters
+        description: >
+          Calculated package volume in cubic centimeters
+          (length * height * width). Nullable when any dimension is missing.
+
+  # ===========================================================================
+  # 3. dim_sellers
+  # ===========================================================================
+  - name: dim_sellers
+    description: >
+      Pure Gold marketplace merchant dimension containing seller geographic
+      attributes, Brazilian executive macro-regions, and zip-code centroid
+      coordinates for spatial analysis.
+      Grain: 1 row per unique seller_id (~3,095 rows).
+      NOTE FOR BI & LLM: Contains merchant location attributes only (NO sales
+      totals). Join to fct_order_items on seller_id for all seller GMV, units
+      sold, shipping distances, and dispatch SLA metrics.
+    config:
+      meta:
+        layer: marts
+        exposed_to_bi: true
+        exposed_to_llm: true
+    columns:
+      - name: seller_id
+        description: Primary key uniquely identifying each marketplace seller.
+        data_tests:
+          - unique
+          - not_null
+      - name: seller_zip_code
+        description: >
+          5-digit Brazilian zip code prefix (CEP prefix) of the seller's base
+          of operations, stored as cleaned text.
+        data_tests:
+          - not_null
+      - name: seller_city
+        description: Lowercased and trimmed city name of the seller's base of operations.
+        data_tests:
+          - not_null
+      - name: seller_state
+        description: Uppercased 2-letter Brazilian state abbreviation (UF) of the seller.
+        data_tests:
+          - not_null
+      - name: seller_region_name
+        description: >
+          Brazilian executive macro territory derived from seller_state via
+          the map_brazil_region macro (Southeast, South, Center-West, Northeast,
+          North, or Unknown). Matches customer_region_name on dim_customers.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - Southeast
+                  - South
+                  - Center-West
+                  - Northeast
+                  - North
+                  - Unknown
+      - name: seller_latitude
+        description: >
+          Geographic centroid latitude for seller_zip_code from int_geolocation_deduped.
+          Nullable for the small number of seller zip prefixes absent from raw geolocation.
+      - name: seller_longitude
+        description: >
+          Geographic centroid longitude for seller_zip_code from int_geolocation_deduped.
+          Nullable for the small number of seller zip prefixes absent from raw geolocation.
+      - name: has_geolocation_coordinates
+        description: >
+          Boolean flag (true/false). True when seller_zip_code matched valid
+          latitude/longitude coordinates in int_geolocation_deduped.
+        data_tests:
+          - not_null
+
+  # ===========================================================================
+  # 4. fct_orders
+  # ===========================================================================
+  - name: fct_orders
+    description: >
+      Core Gold order-header fact table combining order lifecycle timestamps,
+      timezone-aligned delivery SLA performance, pre-aggregated cart totals,
+      payment/installment splits, and deduplicated customer reviews without
+      row fan-out.
+      Grain: 1 row per unique order_id (~99,441 rows).
+      ROUTING RULES FOR BI & LLM:
+      - Use fct_orders for: total order counts, realized vs. gross order GMV,
+        payment methods, credit card installments, split payments, delivery SLA
+        delays, and customer review scores/comments.
+      - Use fct_order_items (NOT fct_orders) for: product, category, or seller
+        revenue, units sold, shipping distance, and seller dispatch SLA.
+      - Filter is_delivered_order = true for realized revenue; include all rows
+        for gross ordered demand or cancellation analysis.
+      - NEVER flat-join fct_orders directly to fct_order_items in SQL (causes
+        order-level metric duplication on multi-item orders). In Tableau, link
+        them via Logical Relationships on order_id.
+    config:
+      meta:
+        layer: marts
+        exposed_to_bi: true
+        exposed_to_llm: true
+    columns:
+      - name: order_id
+        description: Primary key uniquely identifying each marketplace order.
         data_tests:
           - unique
           - not_null
       - name: customer_unique_id
-        description: "Person-level identifier across repeat orders."
-        data_tests:
-          - not_null
-
-  - name: dim_products
-    description: "Product dimension with standardized English/Portuguese categories and package volume."
-    columns:
-      - name: product_id
-        description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
-      - name: product_category_name_pt
-        data_tests:
-          - not_null
-      - name: product_category_name_en
-        data_tests:
-          - not_null
-
-  - name: dim_sellers
-    description: "Merchant dimension enriched with zip-code centroid coordinates."
-    columns:
-      - name: seller_id
-        description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
-
-  - name: fct_orders
-    description: "Core order-header fact table (1 row per order_id) with SLA, revenue, payment, and review metrics."
-    columns:
-      - name: order_id
-        description: "Primary key."
-        data_tests:
-          - unique
-          - not_null
-      - name: customer_id
-        description: "Foreign key to dim_customers."
+        description: Foreign key linking to dim_customers.customer_unique_id (N:1).
         data_tests:
           - not_null
           - relationships:
               arguments:
                 to: ref('dim_customers')
-                field: customer_id
+                field: customer_unique_id
       - name: order_status
+        description: Current lifecycle state of the order (e.g., delivered, shipped, canceled).
         data_tests:
           - not_null
-      - name: review_score
+          - accepted_values:
+              arguments:
+                values:
+                  - delivered
+                  - shipped
+                  - canceled
+                  - unavailable
+                  - invoiced
+                  - processing
+                  - created
+                  - approved
+      - name: is_delivered_order
+        description: >
+          Boolean guardrail (true when order_status = 'delivered'). Use
+          is_delivered_order = true for realized revenue and completed GMV.
+        data_tests:
+          - not_null
+      - name: order_purchased_at_utc
+        description: Exact UTC timestamp when the customer placed the order.
+        data_tests:
+          - not_null
+      - name: order_purchased_date_brazil_time
+        description: >
+          Calendar DATE of purchase converted to America/Sao_Paulo local time.
+          Preferred date column for daily, weekly, and monthly BI trend charts.
+        data_tests:
+          - not_null
+      - name: order_approved_at_utc
+        description: UTC timestamp when payment was approved. Nullable for unapproved or canceled orders.
+      - name: order_shipped_to_carrier_at_utc
+        description: UTC timestamp when the order was handed off to the logistics carrier. Nullable.
+      - name: order_delivered_to_customer_at_utc
+        description: UTC timestamp when the customer received the order. Nullable for non-delivered orders.
+      - name: order_estimated_delivery_date_brazil_time
+        description: Promised delivery calendar DATE shown to the customer at checkout (America/Sao_Paulo).
+        data_tests:
+          - not_null
+      - name: actual_delivery_days
+        description: >
+          Calendar days between purchase date and delivery date (both aligned to
+          America/Sao_Paulo). NULL for non-delivered orders.
+      - name: estimated_delivery_days
+        description: >
+          Promised transit window in calendar days between purchase date (Brazil
+          time) and order_estimated_delivery_date_brazil_time.
+      - name: delivery_delay_days
+        description: >
+          Calendar days between promised delivery date and actual delivery date
+          (America/Sao_Paulo). Positive = delivered late; 0 = on time; negative =
+          delivered early. NULL for non-delivered orders.
+      - name: is_delivered_late
+        description: >
+          Boolean flag (true when actual Brazil delivery date exceeds
+          order_estimated_delivery_date_brazil_time). NULL for non-delivered orders.
+      - name: order_item_count
+        description: Total number of line items in the order. Zero for itemless canceled/unavailable orders.
+        data_tests:
+          - not_null
+      - name: distinct_product_count
+        description: Number of distinct product_ids purchased in the order.
+        data_tests:
+          - not_null
+      - name: distinct_seller_count
+        description: Number of distinct seller_ids fulfilling items in the order (>1 indicates multi-seller order).
+        data_tests:
+          - not_null
+      - name: total_item_price
+        description: Sum of catalog item prices in BRL across all items in the order (excluding shipping).
+        data_tests:
+          - not_null
+      - name: total_item_shipping_fee
+        description: Sum of shipping fees in BRL across all items in the order.
+        data_tests:
+          - not_null
+      - name: order_total_charge
+        description: >
+          Total billed order charge in BRL (total_item_price + total_item_shipping_fee).
+          Zero for itemless canceled/unavailable orders.
+        data_tests:
+          - not_null
+      - name: payment_transaction_count
+        description: Total number of payment records associated with the order.
+        data_tests:
+          - not_null
+      - name: distinct_payment_type_count
+        description: Number of distinct payment methods used on the order (e.g., credit_card + voucher = 2).
+        data_tests:
+          - not_null
+      - name: is_split_payment
+        description: Boolean flag (true when the order was paid across multiple payment transactions or methods).
+        data_tests:
+          - not_null
+      - name: primary_payment_type
+        description: >
+          Highest-value payment method used on the order (credit_card, boleto,
+          voucher, debit_card, or unknown).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - credit_card
+                  - boleto
+                  - voucher
+                  - debit_card
+                  - unknown
+      - name: payment_types_used
+        description: >
+          Sorted, comma-separated list of distinct payment methods used on the
+          order (defaults to 'unknown' if no payment record exists).
+        data_tests:
+          - not_null
+      - name: order_total_payment_amount
+        description: Total payment value settled in BRL across all payment transactions for the order.
+        data_tests:
+          - not_null
+      - name: credit_card_payment_amount
+        description: Portion of order_total_payment_amount paid via credit card in BRL.
+        data_tests:
+          - not_null
+      - name: max_installment_count
+        description: Maximum number of payment installments selected on the order (0 if no payment record).
+        data_tests:
+          - not_null
+      - name: requires_capital_float
+        description: >
+          Boolean flag (true when payment uses >1 installment and creates
+          working-capital receivables float for Olist).
+        data_tests:
+          - not_null
+      - name: installment_bracket
+        description: >
+          Executive bucket grouping max_installment_count for BI credit-risk
+          analysis (defaults to 'Unknown' when payment data is absent).
+        data_tests:
+          - not_null
+      - name: installment_bracket_sort_order
+        description: >
+          Integer sort helper for installment_bracket so Tableau orders brackets
+          logically instead of alphabetically (99 = Unknown).
+        data_tests:
+          - not_null
+      - name: payment_vs_order_charge_diff
+        description: >
+          Financial reconciliation variance in BRL (order_total_payment_amount -
+          order_total_charge). Values near 0 confirm clean settlement; large
+          positive variances typically reflect itemless canceled orders or
+          rounding/voucher edge cases.
+        data_tests:
+          - not_null
+      - name: has_review
+        description: Boolean flag (true when at least one customer review exists for the order).
+        data_tests:
+          - not_null
+      - name: review_id
+        description: Identifier of the deduplicated latest customer review for the order. Nullable.
+      - name: latest_review_score
+        description: >
+          Customer satisfaction score (1 to 5) from the latest review submitted
+          for the order. NULL if the order was not reviewed.
         data_tests:
           - accepted_values:
               arguments:
                 values: [1, 2, 3, 4, 5]
+                quote: false
+      - name: review_comment_title
+        description: Optional short title from the customer's latest review (Portuguese). Nullable.
+      - name: review_comment_message
+        description: Optional free-text comment from the customer's latest review (Portuguese). Nullable.
+      - name: review_answered_at_utc
+        description: UTC timestamp when the customer submitted the latest review survey. Nullable.
+      - name: has_multiple_reviews
+        description: Boolean flag (true when more than one review record existed for the order prior to deduplication).
+        data_tests:
+          - not_null
+      - name: review_score_trend
+        description: >
+          Sentiment shift label for multi-review orders comparing first vs.
+          latest review score. Nullable for unreviewed orders.
 
+  # ===========================================================================
+  # 5. fct_order_items
+  # ===========================================================================
   - name: fct_order_items
-    description: "Line-item fact table (grain: order_id + order_item_id) for product, seller, and shipping analytics."
+    description: >
+      Gold line-item fact table and SINGLE SOURCE OF TRUTH for all product,
+      category, and seller revenue, units sold, shipping fees, shipping
+      distances, and seller dispatch SLA performance.
+      Grain: 1 row per line item (order_id + order_item_id, ~112,650 rows).
+      ROUTING RULES FOR BI & LLM:
+      - Use fct_order_items for: product/category revenue, seller GMV, units
+        sold (COUNT(order_item_key)), shipping fees, Haversine shipping
+        distance, same-state/same-region flows, and seller carrier-handoff SLA.
+      - Use COUNT(DISTINCT order_id) (NEVER COUNT(*)) when counting orders from
+        this table.
+      - Compute shipping-to-price ratio dynamically as weighted
+        SUM(item_shipping_fee) / NULLIF(SUM(item_price), 0)—never as an
+        unweighted average of row ratios.
+      - Filter is_delivered_order = true for realized sales revenue.
+      - Direct N:1 joins to dim_products (product_id), dim_sellers (seller_id),
+        and dim_customers (customer_unique_id). When joining dim_customers, use
+        it ONLY for filtering/grouping—NEVER SUM() dim_customers.lifetime_*
+        columns in a line-item query.
+    config:
+      meta:
+        layer: marts
+        exposed_to_bi: true
+        exposed_to_llm: true
     columns:
+      - name: order_item_key
+        description: >
+          Single-column MD5 surrogate primary key on (order_id, order_item_id).
+          Use COUNT(order_item_key) for total units / line items sold.
+        data_tests:
+          - unique
+          - not_null
       - name: order_id
-        description: "Degenerate order dimension and foreign key to fct_orders."
+        description: >
+          Degenerate order dimension and foreign key to fct_orders.order_id (N:1).
+          Use COUNT(DISTINCT order_id) when counting orders at line-item grain.
         data_tests:
           - not_null
           - relationships:
@@ -75,11 +615,11 @@ models:
                 to: ref('fct_orders')
                 field: order_id
       - name: order_item_id
-        description: "Line sequence within the order."
+        description: Sequential integer (1, 2, 3...) identifying each line item within an order.
         data_tests:
           - not_null
       - name: product_id
-        description: "Foreign key to dim_products."
+        description: Foreign key linking to dim_products.product_id (N:1).
         data_tests:
           - not_null
           - relationships:
@@ -87,18 +627,108 @@ models:
                 to: ref('dim_products')
                 field: product_id
       - name: seller_id
-        description: "Foreign key to dim_sellers."
+        description: Foreign key linking to dim_sellers.seller_id (N:1).
         data_tests:
           - not_null
           - relationships:
               arguments:
                 to: ref('dim_sellers')
                 field: seller_id
-      - name: customer_id
-        description: "Foreign key to dim_customers."
+      - name: customer_unique_id
+        description: >
+          Foreign key linking to dim_customers.customer_unique_id (N:1). Safe
+          for slicing line-item revenue by customer geography, cohort, or tier.
         data_tests:
           - not_null
           - relationships:
               arguments:
                 to: ref('dim_customers')
-                field: customer_id
+                field: customer_unique_id
+      - name: order_status
+        description: Pushed-down order lifecycle status (e.g., delivered, shipped, canceled).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - delivered
+                  - shipped
+                  - canceled
+                  - unavailable
+                  - invoiced
+                  - processing
+                  - created
+                  - approved
+      - name: is_delivered_order
+        description: >
+          Boolean guardrail (true when order_status = 'delivered'). Filter
+          is_delivered_order = true for realized product and seller revenue.
+        data_tests:
+          - not_null
+      - name: order_purchased_at_utc
+        description: Exact UTC timestamp when the parent order was placed.
+        data_tests:
+          - not_null
+      - name: order_purchased_date_brazil_time
+        description: >
+          Calendar DATE of purchase converted to America/Sao_Paulo local time.
+          Preferred date column for daily, weekly, and monthly product/seller BI trends.
+        data_tests:
+          - not_null
+      - name: is_order_delivered_late
+        description: >
+          Boolean flag pushed down from order delivery SLA (true when actual
+          Brazil delivery date exceeds promised delivery date). Enables late-
+          delivery rate analysis by product category, weight tier, or seller.
+          NULL for non-delivered orders.
+      - name: item_price
+        description: >
+          Additive catalog price of the line item in BRL (excluding shipping).
+          Primary measure for product and seller GMV/revenue.
+        data_tests:
+          - not_null
+      - name: item_shipping_fee
+        description: Additive shipping fee allocated to this line item in BRL.
+        data_tests:
+          - not_null
+      - name: total_item_charge
+        description: Total customer charge for the line item in BRL (item_price + item_shipping_fee).
+        data_tests:
+          - not_null
+      - name: is_seller_customer_same_state
+        description: >
+          Boolean flag (true when seller and customer were in the same Brazilian
+          state at the time of checkout).
+        data_tests:
+          - not_null
+      - name: is_seller_customer_same_region
+        description: >
+          Boolean flag (true when seller and customer were in the same Brazilian
+          macro region at checkout, computed via the map_brazil_region macro).
+        data_tests:
+          - not_null
+      - name: seller_to_customer_distance_km
+        description: >
+          Point-in-time Haversine great-circle distance in kilometers between
+          seller and customer zip-code centroids. NULL if either zip prefix was
+          absent from raw geolocation.
+      - name: seller_ship_to_carrier_deadline_at_utc
+        description: >
+          Seller's contracted UTC deadline to hand off this specific line item
+          to the logistics carrier.
+        data_tests:
+          - not_null
+      - name: order_shipped_to_carrier_at_utc
+        description: >
+          UTC timestamp when the parent order was handed off to the logistics
+          carrier. Nullable for unshipped or canceled orders. (Shared across
+          sellers on the ~1.3% of multi-seller orders.)
+      - name: is_seller_shipped_on_time
+        description: >
+          Boolean SLA flag (true when order_shipped_to_carrier_at_utc <=
+          seller_ship_to_carrier_deadline_at_utc). NULL for unshipped orders.
+      - name: seller_dispatch_delay_days
+        description: >
+          Fractional days (rounded to 2 decimals) between seller dispatch
+          deadline and actual carrier handoff. Positive = missed deadline (late);
+          negative = shipped early. NULL for unshipped orders.

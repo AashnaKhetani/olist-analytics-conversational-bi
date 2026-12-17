@@ -1,55 +1,389 @@
 version: 2
 
 models:
+  # ===========================================================================
+  # 1. int_geolocation_deduped
+  # ===========================================================================
   - name: int_geolocation_deduped
-    description: "Deduplicated zip code lookup (1 row per zip prefix) using modal city/state and centroid coordinates."
+    description: >
+      Deduplicated Brazilian spatial lookup aggregating raw coordinate points
+      into a single geographic centroid (average latitude and longitude) per
+      zip code prefix, enriched with 5 executive macro regions.
+      Grain: 1 row per unique zip_code.
+      Safe for 1:1 and N:1 joins from customers and sellers without fan-out.
+    config:
+      meta:
+        layer: intermediate
+        exposed_to_bi: false
+        exposed_to_llm: false
     columns:
-      - name: geolocation_zip_code_prefix
+      - name: zip_code
+        description: >
+          Primary key. 5-digit Brazilian zip code prefix (CEP prefix), guaranteed
+          100% unique post-aggregation (null zip codes filtered out).
         data_tests:
           - unique
           - not_null
+      - name: city
+        description: >
+          Most frequently occurring (mode) lowercased city name recorded for
+          this zip code prefix.
+      - name: state_code
+        description: >
+          Most frequently occurring (mode) uppercased 2-letter Brazilian state
+          abbreviation (UF) for this zip code prefix.
+      - name: center_latitude
+        description: Mean latitude coordinate (centroid) for all raw points in this zip code.
+        data_tests:
+          - not_null
+      - name: center_longitude
+        description: Mean longitude coordinate (centroid) for all raw points in this zip code.
+        data_tests:
+          - not_null
 
+
+  # ===========================================================================
+  # 2. int_order_items_aggregated
+  # ===========================================================================
   - name: int_order_items_aggregated
-    description: "Line-item metrics rolled up to 1 row per order_id."
+    description: >
+      Order-level rollup of line items from stg_order_items summing catalog
+      prices, shipping fees, and distinct product/seller counts per order.
+      Grain: 1 row per order_id (excludes itemless canceled/unavailable orders
+      that have no rows in stg_order_items; use LEFT JOIN and COALESCE when
+      joining to order-grain tables).
+    config:
+      meta:
+        layer: intermediate
+        exposed_to_bi: false
+        exposed_to_llm: false
     columns:
       - name: order_id
+        description: Primary key and foreign key to stg_orders.order_id.
         data_tests:
           - unique
           - not_null
-
-  - name: int_order_payments_aggregated
-    description: "Payment transactions rolled up to 1 row per order_id."
-    columns:
-      - name: order_id
-        data_tests:
-          - unique
-          - not_null
-
-  - name: int_order_reviews_deduped
-    description: "Deduplicated reviews keeping the latest survey per order_id."
-    columns:
-      - name: order_id
-        data_tests:
-          - unique
-          - not_null
-      - name: review_id
+          - relationships:
+              arguments:
+                to: ref('stg_orders')
+                field: order_id
+      - name: order_item_count
+        description: Total number of physical line items in the order (COUNT of order_item_id).
         data_tests:
           - not_null
-
-  - name: int_customer_metrics
-    description: "Person-level order frequency and LTV metrics aggregated to 1 row per customer_unique_id."
-    columns:
-      - name: customer_unique_id
+      - name: distinct_product_count
+        description: Number of distinct product_ids included in the order.
         data_tests:
-          - unique
+          - not_null
+      - name: distinct_seller_count
+        description: Number of distinct marketplace sellers fulfilling items in the order.
+        data_tests:
+          - not_null
+      - name: total_item_price
+        description: Sum of line-item catalog prices for the order in BRL, excluding shipping.
+        data_tests:
+          - not_null
+      - name: total_item_shipping_fee
+        description: Sum of line-item shipping fees for the order in BRL.
+        data_tests:
+          - not_null
+      - name: total_order_charge
+        description: >
+          Total billed order charge in BRL (total_item_price + total_item_shipping_fee).
+          Compare against int_order_payments_aggregated.order_total_payment_amount
+          for billing reconciliation.
+        data_tests:
           - not_null
 
+  # ===========================================================================
+  # 3. int_order_items_enriched
+  # ===========================================================================
   - name: int_order_items_enriched
-    description: "Line-item grain enriched with order headers and Haversine seller-to-customer distance (km)."
+    description: >
+      Materialized line-item enrichment table pushing order header attributes,
+      customer_unique_id, seller/customer geography, same-state flags, and
+      Haversine seller-to-customer shipping distances down to the line-item grain.
+      Grain: 1 row per physical line item (composite key: order_id + order_item_id, ~112,650 rows).
+    config:
+      meta:
+        layer: intermediate
+        exposed_to_bi: false
+        exposed_to_llm: false
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - order_id
+              - order_item_id
     columns:
       - name: order_id
+        description: Foreign key to stg_orders.order_id. Part 1 of composite primary key.
         data_tests:
           - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_orders')
+                field: order_id
       - name: order_item_id
+        description: Sequential item number within the order (1, 2, 3...). Part 2 of composite primary key.
         data_tests:
           - not_null
+      - name: product_id
+        description: Foreign key to stg_products.product_id.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_products')
+                field: product_id
+      - name: seller_id
+        description: Foreign key to stg_sellers.seller_id.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_sellers')
+                field: seller_id
+      - name: checkout_customer_id
+        description: Transactional per-order customer token from stg_orders.
+        data_tests:
+          - not_null
+      - name: customer_unique_id
+        description: Persistent person-level customer identifier resolved from stg_customers.
+        data_tests:
+          - not_null
+      - name: order_status
+        description: Final lifecycle status of the parent order (delivered, shipped, canceled, etc.).
+        data_tests:
+          - not_null
+      - name: order_purchased_at_utc
+        description: Order purchase timestamp standardized to UTC (TIMESTAMPTZ).
+        data_tests:
+          - not_null
+      - name: seller_ship_to_carrier_deadline_at_utc
+        description: >
+          Seller's contracted deadline in UTC to hand off the line item to the
+          logistics carrier.
+        data_tests:
+          - not_null
+      - name: order_shipped_to_carrier_at_utc
+        description: >
+          UTC timestamp when the order was handed over to the logistics carrier.
+          Nullable for unshipped or canceled orders.
+      - name: order_delivered_to_customer_at_utc
+        description: >
+          Actual customer delivery timestamp in UTC (TIMESTAMPTZ).
+          Nullable for undelivered or canceled orders.
+      - name: order_estimated_delivery_date_brazil_time
+        description: Promised calendar delivery date in local Brazil time (DATE).
+        data_tests:
+          - not_null
+      - name: item_price
+        description: Line-item catalog price in BRL, excluding shipping.
+        data_tests:
+          - not_null
+      - name: item_shipping_fee
+        description: Line-item shipping fee in BRL.
+        data_tests:
+          - not_null
+      - name: total_item_charge
+        description: Total line-item charge in BRL (item_price + item_shipping_fee).
+        data_tests:
+          - not_null
+      - name: seller_city
+        description: Lowercased city of the fulfilling seller.
+        data_tests:
+          - not_null
+      - name: seller_state
+        description: Uppercased 2-letter Brazilian state code (UF) of the fulfilling seller.
+        data_tests:
+          - not_null
+      - name: customer_city
+        description: Lowercased city of the customer shipping destination at checkout.
+        data_tests:
+          - not_null
+      - name: customer_state
+        description: Uppercased 2-letter Brazilian state code (UF) of the customer at checkout.
+        data_tests:
+          - not_null
+      - name: is_seller_customer_same_state
+        description: Boolean flag (true/false). True when seller_state equals customer_state.
+        data_tests:
+          - not_null
+      - name: seller_to_customer_distance_km
+        description: >
+          Great-circle distance in kilometers between seller and customer zip
+          centroids calculated via the Haversine formula (rounded to 2 decimals).
+          NULL if either zip code prefix is absent from int_geolocation_deduped.
+
+  # ===========================================================================
+  # 4. int_order_payments_aggregated
+  # ===========================================================================
+  - name: int_order_payments_aggregated
+    description: >
+      Materialized order-level payment rollup resolving multi-payment checkout
+      fan-out (e.g., stacked vouchers + credit card), calculating primary payment
+      method deterministically by summed payment_type amount, and flagging
+      credit card installment float exposure.
+      Grain: 1 row per order_id.
+    config:
+      meta:
+        layer: intermediate
+        exposed_to_bi: false
+        exposed_to_llm: false
+    columns:
+      - name: order_id
+        description: Primary key and foreign key to stg_orders.order_id.
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_orders')
+                field: order_id
+      - name: payment_transaction_count
+        description: >
+          Total number of payment transactions (swipes/vouchers) applied to the
+          order. Can exceed distinct_payment_type_count when multiple vouchers are stacked.
+        data_tests:
+          - not_null
+      - name: distinct_payment_type_count
+        description: Number of unique payment methods used on the order.
+        data_tests:
+          - not_null
+      - name: is_split_payment
+        description: Boolean flag (true/false). True when payment_transaction_count > 1.
+        data_tests:
+          - not_null
+      - name: primary_payment_type
+        description: >
+          Payment method that contributed the highest summed BRL amount on the
+          order (handles stacked vouchers accurately; exact ties broken alphabetically).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - credit_card
+                  - boleto
+                  - voucher
+                  - debit_card
+                  - unknown
+      - name: payment_types_used
+        description: Alphabetically sorted, comma-separated list of distinct payment types used on the order.
+        data_tests:
+          - not_null
+      - name: order_total_payment_amount
+        description: Total settled payment amount across all transactions on the order in BRL.
+        data_tests:
+          - not_null
+      - name: credit_card_payment_amount
+        description: Portion of the order's settled payment paid via credit card in BRL (0 if none).
+        data_tests:
+          - not_null
+      - name: max_installment_count
+        description: Highest monthly installment count across all payment transactions on the order.
+        data_tests:
+          - not_null
+      - name: requires_capital_float
+        description: >
+          Boolean flag (true/false). True when the order includes a credit card
+          transaction with more than 1 installment (working-capital float exposure).
+        data_tests:
+          - not_null
+      - name: installment_bracket
+        description: >
+          Categorizes max_installment_count into 5 BI-friendly tiers:
+          '1x (Pay in Full)', '2-3x (Low)', '4-6x (Medium)', '7-12x (High)',
+          '13x+ (Extended)', or 'Unknown'.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - 1x (Pay in Full)
+                  - 2-3x (Low)
+                  - 4-6x (Medium)
+                  - 7-12x (High)
+                  - 13x+ (Extended)
+                  - Unknown
+      - name: installment_bracket_sort_order
+        description: >
+          Integer sort helper (1 to 5, or 99 for Unknown) so Tableau orders
+          installment_bracket numerically instead of alphabetically placing '13x+' before '2-3x'.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3, 4, 5, 99]
+                quote: false
+
+  # ===========================================================================
+  # 5. int_order_reviews_deduped
+  # ===========================================================================
+  - name: int_order_reviews_deduped
+    description: >
+      Deduplicated order reviews keeping only the most recently answered review
+      per order while preserving multi-review counts and score trend direction.
+      Grain: 1 row per reviewed order_id (safe 1:0..1 LEFT JOIN to fct_orders).
+    config:
+      meta:
+        layer: intermediate
+        exposed_to_bi: false
+        exposed_to_llm: false
+    columns:
+      - name: review_id
+        description: >
+          Identifier of the most recent survey response for this order.
+          NOT unique across this table because one survey can span multiple orders.
+        data_tests:
+          - not_null
+      - name: order_id
+        description: Primary key and foreign key to stg_orders.order_id.
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_orders')
+                field: order_id
+      - name: latest_review_score
+        description: Most recent customer satisfaction score for the order on a 1–5 integer scale.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3, 4, 5]
+                quote: false
+      - name: latest_review_comment_title
+        description: >
+          Optional review headline from the latest submission in original
+          Portuguese (preserving casing and accents). Nullable.
+      - name: latest_review_comment_message
+        description: >
+          Optional free-text review body from the latest submission in original
+          Portuguese (preserving casing and accents). Nullable.
+      - name: latest_review_answered_at_utc
+        description: Timestamp when the customer submitted their most recent review (UTC TIMESTAMPTZ).
+        data_tests:
+          - not_null
+      - name: has_multiple_reviews
+        description: >
+          Boolean flag (true/false). True when more than 1 review was submitted
+          for the order. Note: becomes NULL when LEFT JOINed onto unreviewed orders
+          unless wrapped in COALESCE in Gold marts.
+        data_tests:
+          - not_null
+      - name: review_score_trend
+        description: >
+          Compares latest_review_score against the customer's first_review_score
+          for the order: 'Single Review', 'Increased', 'Decreased', or 'Unchanged'.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - Single Review
+                  - Increased
+                  - Decreased
+                  - Unchanged
