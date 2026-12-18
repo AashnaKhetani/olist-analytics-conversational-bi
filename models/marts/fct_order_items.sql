@@ -57,7 +57,8 @@ final as (
 
         -- Delivery SLA flag pushed down so Tableau can slice late deliveries by product/seller
         case
-            when order_delivered_to_customer_at_utc is not null
+            when order_status = 'delivered'
+             and order_delivered_to_customer_at_utc is not null
              and order_estimated_delivery_date_brazil_time is not null
             then cast(order_delivered_to_customer_at_utc at time zone 'America/Sao_Paulo' as date)
                  > order_estimated_delivery_date_brazil_time

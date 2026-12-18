@@ -64,20 +64,28 @@ enriched as (
 
         -- Haversine great-circle distance (km) between seller and customer zip centroids
         -- Returns NULL cleanly if either zip prefix is missing from the geolocation table
-        round(
-            2 * 6371 * asin(
-                least(
-                    1.0,
+        case
+            when seller_geo.center_latitude is not null
+            and seller_geo.center_longitude is not null
+            and cust_geo.center_latitude is not null
+            and cust_geo.center_longitude is not null
+            then round(
+                2 * 6371.0 * asin(
                     sqrt(
-                        power(sin(radians(cust_geo.center_latitude - seller_geo.center_latitude) / 2), 2)
-                        + cos(radians(seller_geo.center_latitude))
-                        * cos(radians(cust_geo.center_latitude))
-                        * power(sin(radians(cust_geo.center_longitude - seller_geo.center_longitude) / 2), 2)
+                        least(
+                            1.0,
+                            power(sin(radians(cust_geo.center_latitude - seller_geo.center_latitude) / 2), 2)
+                            + cos(radians(seller_geo.center_latitude))
+                            * cos(radians(cust_geo.center_latitude))
+                            * power(sin(radians(cust_geo.center_longitude - seller_geo.center_longitude) / 2), 2)
+                        )
                     )
-                )
-            ),
-            2
-        ) as seller_to_customer_distance_km
+                ),
+                2
+            )
+            else null
+        end as seller_to_customer_distance_km
+
     from order_items as oi
     inner join orders as o
         on oi.order_id = o.order_id

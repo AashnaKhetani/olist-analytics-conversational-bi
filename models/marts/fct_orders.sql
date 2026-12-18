@@ -33,7 +33,14 @@ Why this model is built this way:
 #}
 
 with orders as (
-    select * from {{ ref('stg_orders') }}
+    select
+        *,
+        cast(order_purchased_at_utc at time zone 'America/Sao_Paulo' as date) as purchased_date_brazil_time,
+        case
+            when order_status = 'delivered'
+            then cast(order_delivered_to_customer_at_utc at time zone 'America/Sao_Paulo' as date)
+        end as delivered_date_brazil_time
+    from {{ ref('stg_orders') }}
 ),
 
 -- Strict 1:1 lookup to resolve customer_unique_id for dim_customers FK
@@ -69,35 +76,17 @@ final as (
 
         -- Order lifecycle timestamps (UTC) + local Brazil purchase date for daily BI slicing
         o.order_purchased_at_utc,
-        cast(o.order_purchased_at_utc at time zone 'America/Sao_Paulo' as date) as order_purchased_date_brazil_time,
+        o.purchased_date_brazil_time as order_purchased_date_brazil_time,
         o.order_approved_at_utc,
         o.order_shipped_to_carrier_at_utc,
         o.order_delivered_to_customer_at_utc,
         o.order_estimated_delivery_date_brazil_time,
 
-        -- Delivery SLA performance (all dates aligned to America/Sao_Paulo; positive delay = late)
-        date_diff(
-            'day',
-            cast(o.order_purchased_at_utc at time zone 'America/Sao_Paulo' as date),
-            cast(o.order_delivered_to_customer_at_utc at time zone 'America/Sao_Paulo' as date)
-        ) as actual_delivery_days,
-        date_diff(
-            'day',
-            cast(o.order_purchased_at_utc at time zone 'America/Sao_Paulo' as date),
-            o.order_estimated_delivery_date_brazil_time
-        ) as estimated_delivery_days,
-        date_diff(
-            'day',
-            o.order_estimated_delivery_date_brazil_time,
-            cast(o.order_delivered_to_customer_at_utc at time zone 'America/Sao_Paulo' as date)
-        ) as delivery_delay_days,
-        case
-            when o.order_delivered_to_customer_at_utc is not null
-             and o.order_estimated_delivery_date_brazil_time is not null
-            then cast(o.order_delivered_to_customer_at_utc at time zone 'America/Sao_Paulo' as date)
-                 > o.order_estimated_delivery_date_brazil_time
-            else null
-        end as is_delivered_late,
+        -- Delivery SLA performance (America/Sao_Paulo; actual delivery metrics guarded to delivered orders only)
+        date_diff('day', o.purchased_date_brazil_time, o.delivered_date_brazil_time) as actual_delivery_days,
+        date_diff('day', o.purchased_date_brazil_time, o.order_estimated_delivery_date_brazil_time) as estimated_delivery_days,
+        date_diff('day', o.order_estimated_delivery_date_brazil_time, o.delivered_date_brazil_time) as delivery_delay_days,
+        (o.delivered_date_brazil_time > o.order_estimated_delivery_date_brazil_time) as is_delivered_late,
 
         -- Cart composition & order-level charges (BRL, rolled up from int_order_items_aggregated)
         coalesce(oi.order_item_count, 0) as order_item_count,

@@ -34,7 +34,9 @@ deduped as (
         avg(latitude) as center_latitude,
         avg(longitude) as center_longitude
     from geolocation
-    where zip_code is not null
+        where zip_code is not null
+        and latitude between -34.0 and 5.5
+        and longitude between -74.5 and -32.0
     group by 1
 )
 

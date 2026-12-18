@@ -4,16 +4,21 @@ dbt_internal_packages/
 logs/
 target/
 
-# Local database & raw source data
+# Local database, raw data & generated exports
 *.duckdb
 *.duckdb.wal
+*.duckdb.tmp
 raw_data/
 exports/
+*.hyper
 
 # Python, environment & OS files
 .env
+.env.*
 .venv/
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
 .DS_Store
 .vscode/
