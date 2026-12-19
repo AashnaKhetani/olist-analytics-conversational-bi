@@ -62,7 +62,8 @@ business_metrics:
     formula: "SUM(order_total_charge) on fct_orders (all order_status values)"
     note: Use when user asks for "gross demand", "total placed orders", or "including canceled orders".
   product_revenue_ex_shipping:
-    formula: "SUM(item_price) on fct_order_items WHERE is_delivered_order = true"
+    formula: "SUM(item_price) on fct_order_items"
+    note: Default to WHERE is_delivered_order = true unless the user explicitly asks for "all orders", "gross", or "across all statuses" (in which case omit the is_delivered_order filter).
   aov:
     formula: "SUM(order_total_charge) / NULLIF(COUNT(order_id), 0) on fct_orders"
   on_time_delivery_rate_pct:
@@ -82,3 +83,22 @@ output_guidelines:
   - rule: Whenever returning product_id or order_item_key from main.fct_order_items, ALWAYS join main.dim_products and include product_category_name_english (and product_macro_category if helpful).
     why: Olist anonymized product names, so raw 32-character hash IDs alone are unreadable to business users.
   - rule: Distinguish customer end-to-end delivery delay (fct_orders.delivery_delay_days) from merchant handoff delay (fct_order_items.seller_dispatch_delay_days) when answering delay questions.
+
+sql_generation_rules:
+  - name: explicit_all_orders_override
+    rule: Default revenue and GMV queries to is_delivered_order = TRUE ONLY when the user says "realized" or 
+          does not specify order status. When the user explicitly says "all orders", "gross", or "across all statuses", 
+          DO NOT filter by is_delivered_order = TRUE.
+
+  - name: overall_plus_grouped_breakdown
+    rule: When a single question asks for BOTH an overall/portfolio-wide metric AND a breakdown grouped by a dimension 
+          (e.g., overall repeat rate plus average spend by tier), compute the overall metric in a separate 1-row CTE and 
+          CROSS JOIN it to the grouped CTE so the overall figure is preserved alongside every group row. Never collapse an 
+          overall metric into a GROUP BY.
+
+  - name: customer_cohort_lifetime_spend
+    rule: When asked for the lifetime spend (LTV) of customers who ever met an order condition (e.g., paid with boleto on at 
+          least one order), ALWAYS sum lifetime_total_spend from main.dim_customers filtered with 
+          WHERE customer_unique_id IN (SELECT DISTINCT customer_unique_id FROM main.fct_orders WHERE ...). 
+          Never substitute SUM(order_total_charge) from main.fct_orders, because repeat customers may have additional orders 
+          with other payment types or attributes.

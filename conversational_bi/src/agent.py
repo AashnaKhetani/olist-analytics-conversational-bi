@@ -26,6 +26,10 @@ Return ONLY valid JSON with this exact shape:
   "reason": "brief one-sentence reason",
   "sql_question": "rewritten quantitative question for SQL engine, or null",
   "review_query": "concise English search phrase describing the feedback/issue to find, or null",
+  "sql_question": "rewritten quantitative question for SQL engine, or null",
+  "review_query": "concise English search phrase describing the feedback/issue to find, or null",
+  "rag_top_n": integer 1-5 (set to 1 for singular superlatives like "which region had the highest/worst", N for "top N regions", or null for all/threshold comparisons),
+
   "filters": {
     "region": "Southeast | South | Center-West | Northeast | North | null",
     "state": "2-letter Brazilian state code like SP/RJ or null",
@@ -131,8 +135,7 @@ class ConversationalBIAgent:
             }
 
         if route == "SQL_ONLY":
-            sql_q = _clean_str(plan.get("sql_question")) or question
-            sql_res = self.sql_engine.ask(sql_q)
+            sql_res = self.sql_engine.ask(question)
             return {
                 "route": route,
                 "plan": plan,
@@ -190,6 +193,11 @@ Retrieved Reviews:
                     ):
                         matched_regions.append(val)
 
+        rag_top_n = _clean_int(plan.get("rag_top_n"))
+        if rag_top_n and len(matched_regions) > rag_top_n:
+            matched_regions = matched_regions[:rag_top_n]
+
+        
         if len(matched_regions) == 1:
             search_kwargs["region"] = matched_regions[0]
             print(f"  [2-Hop Chain] -> Narrowed review search to region='{matched_regions[0]}'")

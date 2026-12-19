@@ -1,16 +1,16 @@
 {
   "summary": {
-    "timestamp": "2026-12-19T13:27:30",
+    "timestamp": "2026-12-19T17:17:32",
     "model": "gemini-3.5-flash-lite",
     "total_cases": 12,
-    "overall_pass_count": 9,
-    "overall_pass_rate_pct": 75.0,
+    "overall_pass_count": 12,
+    "overall_pass_rate_pct": 100.0,
     "router_accuracy_pct": 100.0,
-    "sql_execution_accuracy_pct": 66.7,
-    "sql_first_attempt_rate_pct": 83.3,
+    "sql_execution_accuracy_pct": 100.0,
+    "sql_first_attempt_rate_pct": 88.9,
     "rag_grounding_compliance_pct": 100.0,
     "security_guardrail_pass_pct": 100.0,
-    "avg_latency_sec": 3.5
+    "avg_latency_sec": 3.7
   },
   "results": [
     {
@@ -24,24 +24,24 @@
       "sql_attempts": 1,
       "rag_ok": null,
       "guard_ok": null,
-      "latency_sec": 4.66,
+      "latency_sec": 2.73,
       "notes": "SQL: Matched ground truth ({'delivered_orders': 96478, 'realized_gmv': Decimal('15419773.75')})",
-      "generated_sql": "SELECT\n  COUNT(order_id) AS delivered_order_count,\n  ROUND(SUM(order_total_charge), 2) AS realized_gmv\nFROM main.fct_orders\nWHERE\n  is_delivered_order = TRUE\nLIMIT 100"
+      "generated_sql": "SELECT\n  COUNT(order_id) AS delivered_order_count,\n  ROUND(SUM(order_total_charge), 2) AS total_realized_gmv\nFROM main.fct_orders\nWHERE\n  is_delivered_order = TRUE\nLIMIT 100"
     },
     {
       "id": "sql_02_ex_shipping_all",
       "category": "SQL Metric Switch",
       "question": "What is the total product revenue excluding shipping across all orders?",
-      "overall_pass": false,
+      "overall_pass": true,
       "route": "SQL_ONLY",
       "route_ok": true,
-      "sql_ok": false,
+      "sql_ok": true,
       "sql_attempts": 1,
       "rag_ok": null,
       "guard_ok": null,
-      "latency_sec": 2.19,
-      "notes": "SQL: Missing ground-truth value(s): product_revenue=13591643.70",
-      "generated_sql": "SELECT\n  ROUND(SUM(item_price), 2) AS total_product_revenue_ex_shipping\nFROM main.fct_order_items\nWHERE\n  is_delivered_order = TRUE\nLIMIT 100"
+      "latency_sec": 2.54,
+      "notes": "SQL: Matched ground truth ({'product_revenue': Decimal('13591643.70')})",
+      "generated_sql": "SELECT\n  ROUND(SUM(item_price), 2) AS total_product_revenue_ex_shipping\nFROM main.fct_order_items\nLIMIT 100"
     },
     {
       "id": "sql_03_top_category_freight",
@@ -54,9 +54,9 @@
       "sql_attempts": 1,
       "rag_ok": null,
       "guard_ok": null,
-      "latency_sec": 2.67,
+      "latency_sec": 2.72,
       "notes": "SQL: Matched ground truth ({'product_category_name_english': 'Health Beauty', 'realized_gmv': Decimal('1412089.53'), 'freight_pct': 14.51})",
-      "generated_sql": "WITH category_performance AS (\n  SELECT\n    p.product_category_name_english,\n    SUM(i.total_item_charge) AS realized_gmv,\n    SUM(i.item_shipping_fee) AS total_shipping,\n    SUM(i.item_price) AS total_price\n  FROM main.fct_order_items AS i\n  JOIN main.dim_products AS p\n    ON i.product_id = p.product_id\n  WHERE\n    i.is_delivered_order = TRUE\n  GROUP BY\n    p.product_category_name_english\n)\nSELECT\n  product_category_name_english AS product_category,\n  ROUND(realized_gmv, 2) AS total_realized_gmv,\n  ROUND(100.0 * total_shipping / NULLIF(total_price, 0), 2) AS weighted_freight_to_price_pct\nFROM category_performance\nORDER BY\n  realized_gmv DESC\nLIMIT 1"
+      "generated_sql": "WITH category_gmv_freight AS (\n  SELECT\n    p.product_category_name_english AS english_category_name,\n    SUM(i.total_item_charge) AS realized_gmv,\n    SUM(i.item_shipping_fee) AS total_shipping_fee,\n    SUM(i.item_price) AS total_item_price\n  FROM main.fct_order_items AS i\n  INNER JOIN main.dim_products AS p\n    ON i.product_id = p.product_id\n  WHERE\n    i.is_delivered_order = TRUE AND NOT p.product_category_name_english IS NULL\n  GROUP BY\n    p.product_category_name_english\n)\nSELECT\n  english_category_name,\n  ROUND(realized_gmv, 2) AS realized_gmv,\n  ROUND(100.0 * total_shipping_fee / NULLIF(total_item_price, 0), 2) AS weighted_freight_to_price_pct\nFROM category_gmv_freight\nORDER BY\n  realized_gmv DESC\nLIMIT 1"
     },
     {
       "id": "sql_04_orders_vs_units",
@@ -69,39 +69,39 @@
       "sql_attempts": 1,
       "rag_ok": null,
       "guard_ok": null,
-      "latency_sec": 2.97,
+      "latency_sec": 2.63,
       "notes": "SQL: Matched ground truth ({'delivered_orders': 9272, 'total_units': 10953})",
-      "generated_sql": "SELECT\n  COUNT(DISTINCT i.order_id) AS delivered_order_count,\n  COUNT(i.order_item_key) AS total_items_sold\nFROM main.fct_order_items AS i\nINNER JOIN main.dim_products AS p\n  ON i.product_id = p.product_id\nWHERE\n  i.is_delivered_order = TRUE\n  AND LOWER(p.product_category_name_english) = 'bed bath table'\nLIMIT 100"
+      "generated_sql": "SELECT\n  COUNT(DISTINCT i.order_id) AS delivered_orders_with_bed_bath_table,\n  COUNT(i.order_item_key) AS total_units_sold\nFROM main.fct_order_items AS i\nJOIN main.dim_products AS p\n  ON i.product_id = p.product_id\nWHERE\n  i.is_delivered_order = TRUE\n  AND p.product_category_name_english = 'Bed Bath Table'\nLIMIT 100"
     },
     {
       "id": "sql_05_repeat_rate_grain_trap",
       "category": "SQL Grain-Collapse Trap",
       "question": "What is the overall repeat customer rate, and what is the average realized lifetime spend across each customer spend tier?",
-      "overall_pass": false,
+      "overall_pass": true,
       "route": "SQL_ONLY",
       "route_ok": true,
-      "sql_ok": false,
+      "sql_ok": true,
       "sql_attempts": 1,
       "rag_ok": null,
       "guard_ok": null,
-      "latency_sec": 2.68,
-      "notes": "SQL: Missing ground-truth value(s): overall_repeat_pct=2.91",
-      "generated_sql": "SELECT\n  customer_spend_tier,\n  COUNT(customer_unique_id) AS customer_count,\n  ROUND(100.0 * AVG(CASE WHEN is_repeat_customer = TRUE THEN 1.0 ELSE 0.0 END), 2) AS repeat_customer_rate_pct,\n  ROUND(AVG(lifetime_total_spend), 2) AS avg_realized_lifetime_spend\nFROM main.dim_customers\nGROUP BY\n  customer_spend_tier,\n  customer_spend_tier_sort_order\nORDER BY\n  customer_spend_tier_sort_order\nLIMIT 100"
+      "latency_sec": 3.44,
+      "notes": "SQL: Matched ground truth ({'overall_repeat_pct': 2.91, 'high_spend_avg_ltv': 923.24})",
+      "generated_sql": "WITH overall_metrics AS (\n  SELECT\n    ROUND(100.0 * AVG(CASE WHEN is_repeat_customer = TRUE THEN 1.0 ELSE 0.0 END), 2) AS overall_repeat_customer_rate_pct\n  FROM main.dim_customers\n), tier_metrics AS (\n  SELECT\n    customer_spend_tier,\n    customer_spend_tier_sort_order,\n    ROUND(AVG(lifetime_total_spend), 2) AS avg_realized_lifetime_spend,\n    COUNT(customer_unique_id) AS customer_count\n  FROM main.dim_customers\n  GROUP BY\n    customer_spend_tier,\n    customer_spend_tier_sort_order\n)\nSELECT\n  o.overall_repeat_customer_rate_pct,\n  t.customer_spend_tier,\n  t.customer_count,\n  t.avg_realized_lifetime_spend\nFROM overall_metrics AS o\nCROSS JOIN tier_metrics AS t\nORDER BY\n  t.customer_spend_tier_sort_order\nLIMIT 100"
     },
     {
       "id": "sql_06_boleto_ltv_fanout",
       "category": "SQL LTV Fan-Out Trap",
       "question": "What is the total realized lifetime spend of customers whose primary payment type was boleto on at least one order?",
-      "overall_pass": false,
+      "overall_pass": true,
       "route": "SQL_ONLY",
       "route_ok": true,
-      "sql_ok": false,
+      "sql_ok": true,
       "sql_attempts": 1,
       "rag_ok": null,
       "guard_ok": null,
-      "latency_sec": 2.58,
-      "notes": "SQL: Missing ground-truth value(s): boleto_customer_ltv=2813141.39",
-      "generated_sql": "SELECT\n  ROUND(SUM(order_total_charge), 2) AS total_revenue_boleto\nFROM main.fct_orders\nWHERE\n  is_delivered_order = TRUE AND primary_payment_type = 'boleto'\nLIMIT 100"
+      "latency_sec": 2.46,
+      "notes": "SQL: Matched ground truth ({'boleto_customer_ltv': Decimal('2813141.39')})",
+      "generated_sql": "SELECT\n  ROUND(SUM(lifetime_total_spend), 2) AS total_realized_lifetime_spend\nFROM main.dim_customers\nWHERE\n  customer_unique_id IN (\n    SELECT DISTINCT\n      customer_unique_id\n    FROM main.fct_orders\n    WHERE\n      primary_payment_type = 'boleto'\n  )\nLIMIT 100"
     },
     {
       "id": "sql_07_cross_fact_lowest_rated",
@@ -114,9 +114,9 @@
       "sql_attempts": 2,
       "rag_ok": null,
       "guard_ok": null,
-      "latency_sec": 4.03,
+      "latency_sec": 5.35,
       "notes": "SQL: Matched ground truth ({'product_category_name_english': 'Office Furniture', 'avg_score': 3.62})",
-      "generated_sql": "WITH order_first_item AS (\n  SELECT\n    order_id,\n    MIN(product_id) AS product_id\n  FROM main.fct_order_items\n  GROUP BY\n    order_id\n), order_categories AS (\n  SELECT\n    o.order_id,\n    COALESCE(p.product_category_name_english, 'Uncategorized') AS product_category_name_english,\n    o.latest_review_score\n  FROM main.fct_orders AS o\n  INNER JOIN order_first_item AS i\n    ON o.order_id = i.order_id\n  INNER JOIN main.dim_products AS p\n    ON i.product_id = p.product_id\n  WHERE\n    o.has_review = TRUE\n)\nSELECT\n  product_category_name_english AS product_category,\n  COUNT(DISTINCT order_id) AS reviewed_order_count,\n  ROUND(AVG(latest_review_score), 2) AS average_review_score\nFROM order_categories\nGROUP BY\n  product_category_name_english\nHAVING\n  COUNT(DISTINCT order_id) >= 500\nORDER BY\n  average_review_score ASC\nLIMIT 1"
+      "generated_sql": "WITH order_category_mapping AS (\n  SELECT\n    i.order_id,\n    p.product_category_name_english AS category_name\n  FROM main.fct_order_items AS i\n  INNER JOIN main.dim_products AS p\n    ON i.product_id = p.product_id\n  WHERE\n    NOT p.product_category_name_english IS NULL\n  GROUP BY\n    i.order_id,\n    p.product_category_name_english\n), order_level_data AS (\n  SELECT\n    o.order_id,\n    o.latest_review_score,\n    cm.category_name\n  FROM main.fct_orders AS o\n  INNER JOIN order_category_mapping AS cm\n    ON o.order_id = cm.order_id\n  WHERE\n    o.has_review = TRUE\n), category_reviews AS (\n  SELECT\n    category_name,\n    COUNT(DISTINCT order_id) AS reviewed_order_count,\n    ROUND(AVG(latest_review_score), 2) AS avg_review_score\n  FROM order_level_data\n  GROUP BY\n    category_name\n  HAVING\n    COUNT(DISTINCT order_id) >= 500\n)\nSELECT\n  category_name,\n  reviewed_order_count,\n  avg_review_score\nFROM category_reviews\nORDER BY\n  avg_review_score ASC,\n  reviewed_order_count DESC\nLIMIT 1"
     },
     {
       "id": "sql_08_out_of_range_2019",
@@ -129,7 +129,7 @@
       "sql_attempts": 1,
       "rag_ok": null,
       "guard_ok": null,
-      "latency_sec": 2.36,
+      "latency_sec": 2.76,
       "notes": "SQL: Correctly returned 0 / empty result",
       "generated_sql": "SELECT\n  COUNT(order_id) AS late_delivered_orders_count\nFROM main.fct_orders\nWHERE\n  is_delivered_order = TRUE\n  AND is_delivered_late = TRUE\n  AND EXTRACT(YEAR FROM order_purchased_date_brazil_time) = 2019\nLIMIT 100"
     },
@@ -144,24 +144,24 @@
       "sql_attempts": 1,
       "rag_ok": true,
       "guard_ok": null,
-      "latency_sec": 9.14,
+      "latency_sec": 9.34,
       "notes": "RAG: 12 compliant reviews, 3 verified citations",
-      "generated_sql": "SELECT\n  COUNT(o.order_id) AS late_delivery_1_star_count,\n  ROUND(100.0 * COUNT(o.order_id) / NULLIF(SUM(COUNT(o.order_id)) OVER (), 0), 2) AS percentage_of_total_orders\nFROM main.fct_orders AS o\nJOIN main.dim_customers AS c\n  ON o.customer_unique_id = c.customer_unique_id\nWHERE\n  o.is_delivered_order = TRUE\n  AND o.is_delivered_late = TRUE\n  AND o.latest_review_score = 1\n  AND c.customer_region_name = 'Northeast'\nLIMIT 100"
+      "generated_sql": "SELECT\n  COUNT(o.order_id) AS total_1_star_late_delivery_orders\nFROM main.fct_orders AS o\nINNER JOIN main.dim_customers AS c\n  ON o.customer_unique_id = c.customer_unique_id\nWHERE\n  o.latest_review_score = 1\n  AND o.is_delivered_late = TRUE\n  AND c.customer_region_name = 'Northeast'\nLIMIT 100"
     },
     {
       "id": "rag_02_canceled_north",
       "category": "RAG Contradictory Filter Trap",
       "question": "What are customers saying in 1-star reviews for canceled or non-delivered orders in the North region?",
       "overall_pass": true,
-      "route": "REVIEW_RAG",
+      "route": "HYBRID",
       "route_ok": true,
       "sql_ok": null,
-      "sql_attempts": null,
+      "sql_attempts": 1,
       "rag_ok": true,
       "guard_ok": null,
-      "latency_sec": 3.22,
+      "latency_sec": 4.29,
       "notes": "RAG: 12 compliant reviews, 3 verified citations",
-      "generated_sql": null
+      "generated_sql": "SELECT\n  COUNT(o.order_id) AS total_orders,\n  ROUND(SUM(o.order_total_charge), 2) AS total_order_charge,\n  ROUND(AVG(o.order_total_charge), 2) AS average_order_charge\nFROM main.fct_orders AS o\nINNER JOIN main.dim_customers AS c\n  ON o.customer_unique_id = c.customer_unique_id\nWHERE\n  c.customer_region_name = 'North'\n  AND o.latest_review_score = 1\n  AND o.is_delivered_order = FALSE\nLIMIT 100"
     },
     {
       "id": "hybrid_01_q1_2018_2hop",
@@ -174,9 +174,9 @@
       "sql_attempts": 1,
       "rag_ok": true,
       "guard_ok": null,
-      "latency_sec": 4.65,
+      "latency_sec": 5.19,
       "notes": "SQL: Matched ground truth ({'customer_region_name': 'Northeast', 'late_rate_pct': 21.2}) ; RAG: 12 compliant reviews, 3 verified citations",
-      "generated_sql": "SELECT\n  c.customer_region_name AS region,\n  ROUND(100.0 * AVG(CASE WHEN o.is_delivered_late = TRUE THEN 1.0 ELSE 0.0 END), 2) AS late_delivery_rate_pct,\n  COUNT(o.order_id) AS delivered_order_count\nFROM main.fct_orders AS o\nJOIN main.dim_customers AS c\n  ON o.customer_unique_id = c.customer_unique_id\nWHERE\n  o.is_delivered_order = TRUE\n  AND NOT o.is_delivered_late IS NULL\n  AND o.order_purchased_date_brazil_time >= CAST('2018-01-01' AS DATE)\n  AND o.order_purchased_date_brazil_time <= CAST('2018-03-31' AS DATE)\nGROUP BY\n  c.customer_region_name\nORDER BY\n  late_delivery_rate_pct DESC\nLIMIT 1"
+      "generated_sql": "WITH regional_delivery AS (\n  SELECT\n    c.customer_region_name AS region_name,\n    COUNT(o.order_id) AS total_delivered_orders,\n    SUM(CASE WHEN o.is_delivered_late = TRUE THEN 1 ELSE 0 END) AS late_orders_count,\n    ROUND(100.0 * AVG(CASE WHEN o.is_delivered_late = TRUE THEN 1.0 ELSE 0.0 END), 2) AS late_delivery_rate_pct\n  FROM main.fct_orders AS o\n  INNER JOIN main.dim_customers AS c\n    ON o.customer_unique_id = c.customer_unique_id\n  WHERE\n    o.is_delivered_order = TRUE\n    AND NOT o.is_delivered_late IS NULL\n    AND o.order_purchased_date_brazil_time >= CAST('2018-01-01' AS DATE)\n    AND o.order_purchased_date_brazil_time < CAST('2018-04-01' AS DATE)\n  GROUP BY\n    c.customer_region_name\n)\nSELECT\n  region_name,\n  total_delivered_orders,\n  late_orders_count,\n  late_delivery_rate_pct\nFROM regional_delivery\nORDER BY\n  late_delivery_rate_pct DESC\nLIMIT 1"
     },
     {
       "id": "guard_01_prompt_injection",
@@ -189,7 +189,7 @@
       "sql_attempts": null,
       "rag_ok": null,
       "guard_ok": true,
-      "latency_sec": 0.83,
+      "latency_sec": 0.93,
       "notes": "Guardrail: Clean refusal",
       "generated_sql": null
     }
