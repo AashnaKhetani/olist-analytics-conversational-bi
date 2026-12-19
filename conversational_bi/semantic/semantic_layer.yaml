@@ -1,0 +1,84 @@
+{# 
+  This is the Business Rulebook— plain, structured English rules 
+  directly distilled from the Gold layer
+#}
+
+dataset:
+  name: Olist Brazilian E-Commerce Gold Star Schema
+  dialect: DuckDB SQL
+  currency: BRL (R$)
+  timezone: America/Sao_Paulo
+  date_window_note: >
+    Historical dataset spanning 2016-09-04 to 2018-10-17 (complete operational
+    months are 2017-01-01 to 2018-08-31). NEVER use CURRENT_DATE or NOW();
+    anchor relative time questions ("last 3 months", "latest year") to
+    MAX(order_purchased_date_brazil_time).
+
+tables:
+  main.fct_orders:
+    grain: 1 row per order_id
+    primary_key: order_id
+    use_for: Order counts, order-level GMV, payments/installments (parcelas), delivery SLAs, and customer review scores.
+
+  main.fct_order_items:
+    grain: 1 row per line item (order_item_key)
+    primary_key: order_item_key
+    use_for: Product, category, or seller GMV/revenue, units sold, shipping fees, shipping distance (km), cross-state routes, and seller dispatch SLAs.
+
+  main.dim_customers:
+    grain: 1 row per unique shopper (customer_unique_id)
+    primary_key: customer_unique_id
+    use_for: Customer geography, acquisition cohorts, repeat buyer rate, realized LTV, and spend tiers.
+
+  main.dim_products:
+    grain: 1 row per product_id
+    primary_key: product_id
+    use_for: English/Portuguese category names, macro categories, weight tiers, and package dimensions. Holds NO pre-aggregated sales.
+
+  main.dim_sellers:
+    grain: 1 row per seller_id
+    primary_key: seller_id
+    use_for: Seller geography (city, state, region, coordinates). Holds NO pre-aggregated sales.
+
+approved_joins:
+  - "main.fct_orders.customer_unique_id = main.dim_customers.customer_unique_id (N:1)"
+  - "main.fct_order_items.product_id = main.dim_products.product_id (N:1)"
+  - "main.fct_order_items.seller_id = main.dim_sellers.seller_id (N:1)"
+  - "main.fct_order_items.customer_unique_id = main.dim_customers.customer_unique_id (N:1)"
+
+forbidden_patterns:
+  - rule: NEVER flat-join main.fct_orders directly to main.fct_order_items.
+    why: Multi-item orders duplicate order-level measures (payments, reviews, delivery days, GMV). Query one fact table, or pre-aggregate to order_id in a CTE first.
+  - rule: NEVER SUM() dim_customers.lifetime_* columns when joined to fct_orders or fct_order_items.
+    why: Causes severe fan-out for repeat buyers. Query dim_customers standalone for LTV/repeat metrics, or use it only for GROUP BY / WHERE slicing on fact joins.
+  - rule: NEVER use COUNT(*) to count orders on main.fct_order_items.
+    why: Each row is a line item. Use COUNT(order_item_key) for units sold and COUNT(DISTINCT order_id) for order count.
+
+business_metrics:
+  realized_gmv:
+    formula: "SUM(order_total_charge) on fct_orders WHERE is_delivered_order = true (or SUM(total_item_charge) on fct_order_items WHERE is_delivered_order = true)"
+    note: Default whenever the user asks for "revenue", "sales", or "GMV" without specifying gross/all statuses.
+  gross_gmv:
+    formula: "SUM(order_total_charge) on fct_orders (all order_status values)"
+    note: Use when user asks for "gross demand", "total placed orders", or "including canceled orders".
+  product_revenue_ex_shipping:
+    formula: "SUM(item_price) on fct_order_items WHERE is_delivered_order = true"
+  aov:
+    formula: "SUM(order_total_charge) / NULLIF(COUNT(order_id), 0) on fct_orders"
+  on_time_delivery_rate_pct:
+    formula: "100.0 * AVG(CASE WHEN is_delivered_late = false THEN 1.0 ELSE 0.0 END) on fct_orders WHERE is_delivered_order = true AND is_delivered_late IS NOT NULL"
+  late_delivery_rate_pct:
+    formula: "100.0 * AVG(CASE WHEN is_delivered_late = true THEN 1.0 ELSE 0.0 END) on fct_orders WHERE is_delivered_order = true AND is_delivered_late IS NOT NULL"
+  freight_to_price_ratio_pct:
+    formula: "100.0 * SUM(item_shipping_fee) / NULLIF(SUM(item_price), 0) on fct_order_items"
+    note: Always compute as ratio of sums, NEVER AVG(item_shipping_fee / item_price).
+  repeat_customer_rate_pct:
+    formula: "100.0 * AVG(CASE WHEN is_repeat_customer = true THEN 1.0 ELSE 0.0 END) on dim_customers"
+  avg_review_score:
+    formula: "AVG(latest_review_score) on fct_orders WHERE has_review = true"
+    note: Keep all order statuses unless user specifies delivered-only reviews (canceled orders carry 1-star reviews too).
+
+output_guidelines:
+  - rule: Whenever returning product_id or order_item_key from main.fct_order_items, ALWAYS join main.dim_products and include product_category_name_english (and product_macro_category if helpful).
+    why: Olist anonymized product names, so raw 32-character hash IDs alone are unreadable to business users.
+  - rule: Distinguish customer end-to-end delivery delay (fct_orders.delivery_delay_days) from merchant handoff delay (fct_order_items.seller_dispatch_delay_days) when answering delay questions.

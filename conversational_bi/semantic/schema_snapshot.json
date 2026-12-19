@@ -1,0 +1,579 @@
+{
+  "database": "olist_ecommerce_data.duckdb",
+  "schema": "main",
+  "date_range_brazil_time": {
+    "min_order_date": "2016-09-04",
+    "max_order_date": "2018-10-17"
+  },
+  "tables": {
+    "fct_orders": {
+      "full_name": "main.fct_orders",
+      "row_count": 99441,
+      "columns": [
+        {
+          "name": "order_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "customer_unique_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "order_status",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "is_delivered_order",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "order_purchased_at_utc",
+          "type": "TIMESTAMP WITH TIME ZONE"
+        },
+        {
+          "name": "order_purchased_date_brazil_time",
+          "type": "DATE"
+        },
+        {
+          "name": "order_approved_at_utc",
+          "type": "TIMESTAMP WITH TIME ZONE"
+        },
+        {
+          "name": "order_shipped_to_carrier_at_utc",
+          "type": "TIMESTAMP WITH TIME ZONE"
+        },
+        {
+          "name": "order_delivered_to_customer_at_utc",
+          "type": "TIMESTAMP WITH TIME ZONE"
+        },
+        {
+          "name": "order_estimated_delivery_date_brazil_time",
+          "type": "DATE"
+        },
+        {
+          "name": "actual_delivery_days",
+          "type": "BIGINT"
+        },
+        {
+          "name": "estimated_delivery_days",
+          "type": "BIGINT"
+        },
+        {
+          "name": "delivery_delay_days",
+          "type": "BIGINT"
+        },
+        {
+          "name": "is_delivered_late",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "order_item_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "distinct_product_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "distinct_seller_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "total_item_price",
+          "type": "DECIMAL(38,2)"
+        },
+        {
+          "name": "total_item_shipping_fee",
+          "type": "DECIMAL(38,2)"
+        },
+        {
+          "name": "order_total_charge",
+          "type": "DECIMAL(38,2)"
+        },
+        {
+          "name": "payment_transaction_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "distinct_payment_type_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "is_split_payment",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "primary_payment_type",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "payment_types_used",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "order_total_payment_amount",
+          "type": "DECIMAL(38,2)"
+        },
+        {
+          "name": "credit_card_payment_amount",
+          "type": "DECIMAL(38,2)"
+        },
+        {
+          "name": "max_installment_count",
+          "type": "INTEGER"
+        },
+        {
+          "name": "requires_capital_float",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "installment_bracket",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "installment_bracket_sort_order",
+          "type": "INTEGER"
+        },
+        {
+          "name": "payment_vs_order_charge_diff",
+          "type": "DECIMAL(38,2)"
+        },
+        {
+          "name": "has_review",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "review_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "latest_review_score",
+          "type": "INTEGER"
+        },
+        {
+          "name": "review_comment_title",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "review_comment_message",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "review_answered_at_utc",
+          "type": "TIMESTAMP WITH TIME ZONE"
+        },
+        {
+          "name": "has_multiple_reviews",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "review_score_trend",
+          "type": "VARCHAR"
+        }
+      ],
+      "top_distinct_values": {
+        "order_status": [
+          "delivered",
+          "shipped",
+          "canceled",
+          "unavailable",
+          "invoiced",
+          "processing",
+          "created",
+          "approved"
+        ],
+        "primary_payment_type": [
+          "credit_card",
+          "boleto",
+          "voucher",
+          "debit_card",
+          "unknown"
+        ],
+        "installment_bracket": [
+          "1x (Pay in Full)",
+          "2-3x (Low)",
+          "4-6x (Medium)",
+          "7-12x (High)",
+          "13x+ (Extended)",
+          "Unknown"
+        ],
+        "review_score_trend": [
+          "Single Review",
+          "Unchanged",
+          "Decreased",
+          "Increased"
+        ]
+      }
+    },
+    "fct_order_items": {
+      "full_name": "main.fct_order_items",
+      "row_count": 112650,
+      "columns": [
+        {
+          "name": "order_item_key",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "order_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "order_item_id",
+          "type": "INTEGER"
+        },
+        {
+          "name": "product_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "seller_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "customer_unique_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "order_status",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "is_delivered_order",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "order_purchased_at_utc",
+          "type": "TIMESTAMP WITH TIME ZONE"
+        },
+        {
+          "name": "order_purchased_date_brazil_time",
+          "type": "DATE"
+        },
+        {
+          "name": "is_order_delivered_late",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "item_price",
+          "type": "DECIMAL(10,2)"
+        },
+        {
+          "name": "item_shipping_fee",
+          "type": "DECIMAL(10,2)"
+        },
+        {
+          "name": "total_item_charge",
+          "type": "DECIMAL(11,2)"
+        },
+        {
+          "name": "is_seller_customer_same_state",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "is_seller_customer_same_region",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "seller_to_customer_distance_km",
+          "type": "DOUBLE"
+        },
+        {
+          "name": "seller_ship_to_carrier_deadline_at_utc",
+          "type": "TIMESTAMP WITH TIME ZONE"
+        },
+        {
+          "name": "order_shipped_to_carrier_at_utc",
+          "type": "TIMESTAMP WITH TIME ZONE"
+        },
+        {
+          "name": "is_seller_shipped_on_time",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "seller_dispatch_delay_days",
+          "type": "DOUBLE"
+        }
+      ],
+      "top_distinct_values": {
+        "order_status": [
+          "delivered",
+          "shipped",
+          "canceled",
+          "invoiced",
+          "processing",
+          "unavailable",
+          "approved"
+        ]
+      }
+    },
+    "dim_customers": {
+      "full_name": "main.dim_customers",
+      "row_count": 96096,
+      "columns": [
+        {
+          "name": "customer_unique_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "customer_zip_code",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "customer_city",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "customer_state",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "customer_region_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "customer_latitude",
+          "type": "DOUBLE"
+        },
+        {
+          "name": "customer_longitude",
+          "type": "DOUBLE"
+        },
+        {
+          "name": "has_geolocation_coordinates",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "acquisition_cohort_month",
+          "type": "DATE"
+        },
+        {
+          "name": "is_repeat_customer",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "has_used_installments",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "customer_spend_tier",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "customer_spend_tier_sort_order",
+          "type": "INTEGER"
+        },
+        {
+          "name": "lifetime_order_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "lifetime_delivered_order_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "first_order_at_utc",
+          "type": "TIMESTAMP WITH TIME ZONE"
+        },
+        {
+          "name": "latest_order_at_utc",
+          "type": "TIMESTAMP WITH TIME ZONE"
+        },
+        {
+          "name": "first_to_last_order_days",
+          "type": "BIGINT"
+        },
+        {
+          "name": "lifetime_item_count",
+          "type": "HUGEINT"
+        },
+        {
+          "name": "lifetime_item_spend",
+          "type": "DECIMAL(38,2)"
+        },
+        {
+          "name": "lifetime_shipping_spend",
+          "type": "DECIMAL(38,2)"
+        },
+        {
+          "name": "lifetime_total_spend",
+          "type": "DECIMAL(38,2)"
+        },
+        {
+          "name": "average_order_spend",
+          "type": "DOUBLE"
+        },
+        {
+          "name": "average_review_score",
+          "type": "DOUBLE"
+        }
+      ],
+      "top_distinct_values": {
+        "customer_region_name": [
+          "Southeast",
+          "South",
+          "Northeast",
+          "Center-West",
+          "North"
+        ],
+        "customer_spend_tier": [
+          "Low Spend (<150 BRL)",
+          "Mid Spend (150-499 BRL)",
+          "High Spend (500+ BRL)",
+          "No Delivered Spend"
+        ]
+      }
+    },
+    "dim_products": {
+      "full_name": "main.dim_products",
+      "row_count": 32951,
+      "columns": [
+        {
+          "name": "product_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "product_category_name_portuguese",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "product_category_name_english",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "is_category_translated",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "product_macro_category",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "product_weight_tier",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "product_weight_tier_sort_order",
+          "type": "INTEGER"
+        },
+        {
+          "name": "product_name_character_count",
+          "type": "INTEGER"
+        },
+        {
+          "name": "product_description_character_count",
+          "type": "INTEGER"
+        },
+        {
+          "name": "product_photo_count",
+          "type": "INTEGER"
+        },
+        {
+          "name": "product_weight_grams",
+          "type": "INTEGER"
+        },
+        {
+          "name": "product_length_centimeters",
+          "type": "INTEGER"
+        },
+        {
+          "name": "product_height_centimeters",
+          "type": "INTEGER"
+        },
+        {
+          "name": "product_width_centimeters",
+          "type": "INTEGER"
+        },
+        {
+          "name": "product_volume_cubic_centimeters",
+          "type": "INTEGER"
+        }
+      ],
+      "top_distinct_values": {
+        "product_macro_category": [
+          "Home & Living",
+          "Electronics & Tech",
+          "Sports, Books & Leisure",
+          "Baby, Toys & Pets",
+          "Health & Beauty",
+          "Fashion & Accessories",
+          "Auto, Tools & Industry",
+          "Uncategorized",
+          "Food & Drink",
+          "Other",
+          "Untranslated"
+        ],
+        "product_weight_tier": [
+          "Standard (500g-2kg)",
+          "Lightweight (<500g)",
+          "Heavy (2-10kg)",
+          "Bulky (10kg+)",
+          "Unknown"
+        ],
+        "product_category_name_english": [
+          "Bed Bath Table",
+          "Sports Leisure",
+          "Furniture Decor",
+          "Health Beauty",
+          "Housewares",
+          "Auto",
+          "Computers Accessories",
+          "Toys",
+          "Watches Gifts",
+          "Telephony",
+          "Baby",
+          "Perfumery",
+          "Fashion Bags Accessories",
+          "Stationery",
+          "Cool Stuff"
+        ]
+      }
+    },
+    "dim_sellers": {
+      "full_name": "main.dim_sellers",
+      "row_count": 3095,
+      "columns": [
+        {
+          "name": "seller_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "seller_zip_code",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "seller_city",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "seller_state",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "seller_region_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "seller_latitude",
+          "type": "DOUBLE"
+        },
+        {
+          "name": "seller_longitude",
+          "type": "DOUBLE"
+        },
+        {
+          "name": "has_geolocation_coordinates",
+          "type": "BOOLEAN"
+        }
+      ],
+      "top_distinct_values": {
+        "seller_region_name": [
+          "Southeast",
+          "South",
+          "Center-West",
+          "Northeast",
+          "North"
+        ]
+      }
+    }
+  }
+}
