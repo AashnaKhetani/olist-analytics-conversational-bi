@@ -75,25 +75,4 @@ Rather than relying on manual spot-checks, `evals/run_evals.py` grades the syste
 ![Retrieved Portuguese Reviews & Order ID Grounding](assets/ui_hybrid_reviews.png)
 
 
-## Quickstart
-
-Run all commands from the `dbt_olist_data_pipeline/` directory after building the dbt Gold marts (`dbt build`):
-
-```bash
-# 1. Install dependencies
-pip install -r conversational_bi/requirements.txt
-
-# 2. Configure API key
-cp conversational_bi/.env.example .env
-# Edit .env and add your GEMINI_API_KEY
-
-# 3. Extract Gold schema snapshot & build local review embeddings (~1-2 min on Apple Silicon)
-python -m conversational_bi.semantic.schema_extractor
-python -m conversational_bi.src.build_review_corpus
-
-# 4. Launch the Streamlit app
-streamlit run conversational_bi/app.py
-
-# 5. Run the automated 12-case eval suite
-python -m conversational_bi.evals.run_evals
 ```
