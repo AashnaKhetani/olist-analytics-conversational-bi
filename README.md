@@ -1,13 +1,13 @@
-# Olist E-Commerce Intelligence Platform: dbt Medallion Lakehouse & Governed Conversational BI
+# Olist Conversational BI: Governed Text-to-SQL & Cross-Lingual RAG over a dbt Medallion Warehouse
 
+![Gemini LLM](https://img.shields.io/badge/Gemini_LLM-Text--to--SQL_%26_Synthesis-4285F4?style=flat-square&logo=google&logoColor=white)
+![Hugging Face](https://img.shields.io/badge/Hugging_Face-multilingual--e5--small-FFD21E?style=flat-square&logo=huggingface&logoColor=black)
 ![dbt Core](https://img.shields.io/badge/dbt_Core-Medallion_Architecture-FF694B?style=flat-square&logo=dbt&logoColor=white)
 ![DuckDB](https://img.shields.io/badge/DuckDB-OLAP_Engine-FFF000?style=flat-square&logo=duckdb&logoColor=black)
-![Gemini](https://img.shields.io/badge/Gemini-Text--to--SQL_%26_Synthesis-4285F4?style=flat-square&logo=google&logoColor=white)
-![Hugging Face](https://img.shields.io/badge/Hugging_Face-multilingual--e5--small-FFD21E?style=flat-square&logo=huggingface&logoColor=black)
 ![Streamlit](https://img.shields.io/badge/Streamlit-Interactive_BI-FF4B4B?style=flat-square&logo=streamlit&logoColor=white)
 ![Evals](https://img.shields.io/badge/Automated_Evals-12%2F12_(100%25)-10B981?style=flat-square)
 
-An end-to-end **Analytics Engineering & Applied AI platform** built over the Brazilian E-Commerce Public Dataset by Olist (`2016-09-04` to `2018-10-17`). The system unifies a tested **dbt Core + DuckDB Kimball Star Schema** with a zero-burn, governed **Conversational BI layer**—enabling stakeholders to ask business questions in plain English and receive audited SQL metrics, auto-generated charts, and grounded insights synthesized from Portuguese customer reviews with verifiable `order_id` citations.
+An end-to-end **LLM-powered Conversational BI and Analytics Engineering platform** built on the Brazilian E-Commerce Public Dataset by Olist. Combining a tested **dbt Core + DuckDB Kimball Star Schema** with an agentic **Gemini LLM + Cross-Lingual RAG** engine, the system lets stakeholders query structured business metrics and unstructured Portuguese customer reviews in plain English—delivering AST-guarded SQL results, auto-generated charts, and cited executive insights validated by an automated **12/12** evaluation suite.
 
 ---
 
